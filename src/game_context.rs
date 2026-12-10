@@ -5,6 +5,7 @@ use crate::screens::battle::{BattleContext, render_battle};
 use crate::screens::start::StartScreenContext;
 use crate::input::{InputManager, DeviceId};
 use crate::sound_manager::SoundManager;
+use crate::battle_objects::ability_icons::AbilityIcons;
 
 pub struct GameObject{
 	pub phase: GameContext,
@@ -32,9 +33,9 @@ impl GameObject{
 		}
 	}
 
-	pub fn render(&self, canvas: &mut WindowCanvas, background_texture: &Texture){
+	pub fn render(&self, canvas: &mut WindowCanvas, background_texture: &Texture, icons: &AbilityIcons){
 		match &self.phase{
-			Battle(battle) => render_battle(canvas, background_texture, &battle, self.debug),
+			Battle(battle) => render_battle(canvas, background_texture, &battle, self.debug, icons),
 			StartScreen(ctx) => render_start_screen(canvas, background_texture, &ctx),
 		}
 	}

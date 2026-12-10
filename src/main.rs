@@ -16,6 +16,7 @@ use input::{InputManager, ControllerSettings};
 use sound_manager::SoundManager;
 use game_context::{DebugSettings, GameContext, GameObject};
 use crate::screens::start::StartScreenContext;
+use crate::battle_objects::ability_icons::AbilityIcons;
 
 static TICK_RATE: u32 = 30;
 /// Starting window size in pixels. The window can be resized or made fullscreen (F11).
@@ -46,6 +47,8 @@ fn main() {
 
 	let background_texture = texture_creator.load_texture("assets/images/button_game_splash_art.png")
 		.expect("Unable to create background texture.");
+
+	let ability_icons = AbilityIcons::load(&texture_creator);
 
 	let mut events = sdl_context.event_pump()
 		.expect("Unable to initialize sdl event pump");
@@ -90,7 +93,7 @@ fn main() {
 		game_obj.set_viewport(canvas.output_size().unwrap_or(INITIAL_WINDOW_SIZE));
 
 		game_obj.handle_tick(&input_manager, &mut my_sound_manager);
-		game_obj.render(&mut canvas, &background_texture);
+		game_obj.render(&mut canvas, &background_texture, &ability_icons);
 
 		// Sleep if we finished this frame early, so we lock to the desired framerate
 		let frame_duration = frame_start.elapsed();

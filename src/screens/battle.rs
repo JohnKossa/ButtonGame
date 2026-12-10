@@ -4,6 +4,7 @@ use sdl2::rect::{Point, Rect};
 use sdl2::render::{Texture, WindowCanvas};
 
 use crate::battle_objects::ability_plots::AbilityPlot;
+use crate::battle_objects::ability_icons::AbilityIcons;
 use crate::battle_objects::battle_player::Ability::{Armor, Blank, Build, ButtonPress, Heal, MeleeAttack, RangeAttack, Repair, Vision};
 use crate::battle_objects::battle_player::{Ability, BattlePlayerContext, PlayerState, MAX_PLAYERS};
 use crate::battle_objects::buildables::WallSegment;
@@ -656,7 +657,7 @@ pub fn visible_enemies<'a>(ctx: &'a BattleContext, visible_squares: &HashSet<Gri
 		.collect()
 }
 
-pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ctx: &BattleContext, debug: DebugSettings){
+pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ctx: &BattleContext, debug: DebugSettings, icons: &AbilityIcons){
 	let canvas_size = canvas.output_size().unwrap();
 	canvas.clear();
 	canvas.set_draw_color(Color::RGB(0,0,16));
@@ -689,6 +690,7 @@ pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ct
 	}
 	for ability_plot in &ctx.ability_plots{
 		ability_plot.render(canvas, background_texture, ctx);
+		ability_plot.render_icon(canvas, ctx, icons);
 	}
 	for player in &ctx.players{
 		player.render(canvas, background_texture, ctx);
@@ -701,7 +703,9 @@ pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ct
 		arrow.render(canvas, background_texture, ctx);
 	}
 	for player in &ctx.players{
-		Hud::from_player(player).render(canvas, background_texture, ctx);
+		let hud = Hud::from_player(player);
+		hud.render(canvas, background_texture, ctx);
+		hud.render_icons(canvas, icons);
 	}
 	render_button_status(canvas, ctx, canvas_size, debug);
 	canvas.present();

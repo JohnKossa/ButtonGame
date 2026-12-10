@@ -367,6 +367,31 @@ pub enum Ability{
 }
 
 impl Ability{
+	/// Every ability that has an icon (all of them except Blank)
+	pub const ALL: [Ability; 8] = [
+		Ability::MeleeAttack, Ability::Armor, Ability::RangeAttack, Ability::Vision,
+		Ability::Build, Ability::Repair, Ability::ButtonPress, Ability::Heal,
+	];
+
+	/// Name of this ability's icon in assets/images/abilities (without ".png")
+	pub fn icon_name(&self) -> Option<&'static str>{
+		match self{
+			Ability::Blank => None,
+			Ability::MeleeAttack => Some("melee"),
+			Ability::Armor => Some("armor"),
+			Ability::RangeAttack => Some("ranged"),
+			Ability::Vision => Some("vision"),
+			Ability::Build => Some("build"),
+			Ability::Repair => Some("repair"),
+			Ability::ButtonPress => Some("press"),
+			Ability::Heal => Some("heal"),
+		}
+	}
+
+	pub fn icon_path(&self) -> Option<String>{
+		self.icon_name().map(|name| format!("assets/images/abilities/{}.png", name))
+	}
+
 	pub fn get_hud_text(&self) -> String{
 		match self{
 			Ability::Blank => String::from(""),
