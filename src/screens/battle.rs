@@ -5,6 +5,7 @@ use sdl2::render::{Texture, WindowCanvas};
 
 use crate::battle_objects::ability_plots::AbilityPlot;
 use crate::battle_objects::ability_icons::AbilityIcons;
+use crate::battle_objects::sprites::Sprites;
 use crate::battle_objects::battle_player::Ability::{Armor, Blank, Build, ButtonPress, Heal, MeleeAttack, RangeAttack, Repair, Vision};
 use crate::battle_objects::battle_player::{Ability, BattlePlayerContext, PlayerState, MAX_PLAYERS};
 use crate::battle_objects::buildables::WallSegment;
@@ -279,6 +280,7 @@ impl BattleContext{
 		for enemy in enemies.iter_mut(){
 			//count down first, so a zombie attacks exactly once every `cooldown` ticks
 			enemy.attack_cooldown = enemy.attack_cooldown.saturating_sub(1);
+			enemy.attack_anim = enemy.attack_anim.saturating_sub(1);
 			if enemy.attack_cooldown > 0{
 				continue;
 			}
@@ -290,6 +292,7 @@ impl BattleContext{
 				.min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
 				.map(|(_, player)| player);
 			if let Some(player) = target_player{
+				enemy.start_attack(player.game_coord);
 				//in god mode the zombie still attacks (and stays on the player), it just does no damage
 				if !god_mode{
 					player.take_damage(damage);
@@ -311,6 +314,7 @@ impl BattleContext{
 				.min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
 				.map(|(_, wall)| wall);
 			if let Some(wall) = target_wall{
+				enemy.start_attack(wall_midpoint(wall));
 				wall.health.0 = wall.health.0.saturating_sub(damage as usize);
 				enemy.attack_cooldown = cooldown;
 			}
@@ -519,6 +523,8 @@ impl BattleContext{
 				//TODO handle enemy moves
 				let all_enemies = battle_context.enemies.clone();
 				for enemy in &mut battle_context.enemies{
+					//set again below if the zombie takes a step this tick
+					enemy.moving = false;
 					match &enemy.behavior{
 						EnemyBehavior::Idle => {
 							let enemy_coords = all_enemies.iter().map(|enemy| enemy.pos.to_grid_coord()).collect::<Vec<GridCoord>>();
@@ -548,6 +554,7 @@ impl BattleContext{
 									enemy.pos.x += (angle.cos() * Enemy::speed()) as i32;
 									enemy.pos.y += (angle.sin() * Enemy::speed()) as i32;
 									enemy.behavior = EnemyBehavior::WalkToButton(curr + 1, *max, path.to_vec());
+									enemy.walked_towards(target);
 								}
 							}else{
 								enemy.behavior = EnemyBehavior::Idle;
@@ -568,6 +575,7 @@ impl BattleContext{
 									enemy.pos.x += (angle.cos() * Enemy::speed()) as i32;
 									enemy.pos.y += (angle.sin() * Enemy::speed()) as i32;
 									enemy.behavior = EnemyBehavior::TargetPlayer(curr + 1, *max, path.to_vec());
+									enemy.walked_towards(target);
 								}
 							}else{
 								//println!("Path exhausted");
@@ -590,6 +598,7 @@ impl BattleContext{
 									enemy.pos.x += (angle.cos() * Enemy::speed()) as i32;
 									enemy.pos.y += (angle.sin() * Enemy::speed()) as i32;
 									enemy.behavior = EnemyBehavior::AttackWalls(curr + 1, *max, path.to_vec());
+									enemy.walked_towards(target);
 								}
 							}else{
 								//reached the wall: stay and chew on it (zombie_attacks does the damage).
@@ -657,7 +666,7 @@ pub fn visible_enemies<'a>(ctx: &'a BattleContext, visible_squares: &HashSet<Gri
 		.collect()
 }
 
-pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ctx: &BattleContext, debug: DebugSettings, icons: &AbilityIcons){
+pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ctx: &BattleContext, debug: DebugSettings, icons: &AbilityIcons, sprites: &Sprites){
 	let canvas_size = canvas.output_size().unwrap();
 	canvas.clear();
 	canvas.set_draw_color(Color::RGB(0,0,16));
@@ -695,8 +704,11 @@ pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ct
 	for player in &ctx.players{
 		player.render(canvas, background_texture, ctx);
 	}
-	for enemy in visible_enemies(ctx, &visible_squares, debug.fog_of_war){
-		enemy.render(canvas, background_texture, ctx);
+	//draw from the top of the screen down, so nearer zombies overlap the ones behind them
+	let mut zombies = visible_enemies(ctx, &visible_squares, debug.fog_of_war);
+	zombies.sort_by_key(|enemy| enemy.pos.y);
+	for enemy in zombies{
+		enemy.render_sprite(canvas, ctx, sprites);
 	}
 	render_aiming(canvas, ctx, &visible_squares, canvas_size);
 	for arrow in &ctx.friendly_projectiles{
@@ -3046,5 +3058,117 @@ mod heal_tests {
 			battle.camera_state.follow_players(&battle.players, &battle.wards, centre);
 		}
 		assert!(battle.camera_state.scale > 1.0, "back to full zoom (was {} with the ward)", zoomed_out);
+	}
+}
+
+#[cfg(test)]
+mod zombie_sprite_tests {
+	use super::*;
+	use crate::battle_objects::sprites::{self, ATTACK_ROW, WALK_ROW, ZOMBIE_ATTACK_FRAME_TICKS, ZOMBIE_WALK_FRAME_TICKS};
+	use crate::game_context::Player;
+
+	#[test]
+	fn a_still_zombie_shows_the_standing_frame_for_its_facing(){
+		let mut zombie = Enemy::new(GameCoord{x: 0, y: 0});
+		for (facing, row) in [(Direction::South, 0), (Direction::North, 1), (Direction::East, 2), (Direction::West, 3)]{
+			zombie.snapped_facing_vector = facing;
+			assert_eq!(zombie.sprite_cell(), (0, WALK_ROW + row));
+		}
+	}
+
+	#[test]
+	fn walking_steps_through_the_four_walk_frames_and_loops(){
+		let mut zombie = Enemy::new(GameCoord{x: 0, y: 0});
+		zombie.moving = true;
+		let mut columns = Vec::new();
+		for ticks in (0..5).map(|step| step * ZOMBIE_WALK_FRAME_TICKS){
+			zombie.walk_ticks = ticks;
+			columns.push(zombie.sprite_cell().0);
+		}
+		assert_eq!(columns, vec![0, 1, 2, 3, 0]);
+	}
+
+	#[test]
+	fn an_attack_plays_windup_swipe_recover_then_goes_back_to_walking_rows(){
+		let mut zombie = Enemy::new(GameCoord{x: 0, y: 0});
+		zombie.start_attack(GameCoord{x: 50, y: 0});
+		assert_eq!(zombie.snapped_facing_vector, Direction::East);
+		let east = sprites::facing_row(Direction::East);
+		let mut cells = Vec::new();
+		while zombie.attack_anim > 0{
+			cells.push(zombie.sprite_cell());
+			zombie.attack_anim -= 1;
+		}
+		let f = ZOMBIE_ATTACK_FRAME_TICKS as usize;
+		assert_eq!(cells.len(), 3 * f);
+		assert_eq!((cells[0], cells[f], cells[2 * f]), ((0, ATTACK_ROW + east), (1, ATTACK_ROW + east), (2, ATTACK_ROW + east)));
+		assert_eq!(zombie.sprite_cell(), (0, WALK_ROW + east));
+	}
+
+	#[test]
+	fn zombies_face_the_main_direction_of_what_they_move_towards(){
+		let mut zombie = Enemy::new(GameCoord{x: 0, y: 0});
+		for (target, facing) in [
+			(GameCoord{x: 10, y: 3}, Direction::East), (GameCoord{x: -10, y: 3}, Direction::West),
+			(GameCoord{x: 2, y: 10}, Direction::South), (GameCoord{x: 2, y: -10}, Direction::North),
+		]{
+			zombie.face_towards(target);
+			assert_eq!(zombie.snapped_facing_vector, facing, "towards {:?}", target);
+		}
+	}
+
+	fn run(battle: BattleContext, ticks: u32) -> BattleContext{
+		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), debug: DebugSettings{ god_mode: true, ..DebugSettings::default() } };
+		let input = InputManager::new();
+		let mut sound = SoundManager::new();
+		for _ in 0..ticks{
+			BattleContext::handle_tick(&mut game, &input, &mut sound);
+		}
+		let GameContext::Battle(battle) = game.phase else { panic!() };
+		battle
+	}
+
+	fn round_in_progress() -> BattleContext{
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.state = BattleState::Live;
+		battle.button.state = ButtonState::Inactive{ticks_left: 100_000};
+		battle.spawn_cooldown = 100_000;
+		battle
+	}
+
+	#[test]
+	fn a_zombie_walking_in_from_the_east_faces_west_and_animates(){
+		let mut battle = round_in_progress();
+		battle.players[0].state = PlayerState::Dead(100_000); //nobody to chase: it heads for the button
+		battle.enemies.push(Enemy::new(GridCoord{x: 12, y: 0}.center()));
+		let battle = run(battle, 20);
+		let zombie = &battle.enemies[0];
+		assert!(zombie.moving);
+		assert_eq!(zombie.snapped_facing_vector, Direction::West);
+		assert!(zombie.walk_ticks > 10);
+	}
+
+	#[test]
+	fn a_zombie_hitting_a_player_faces_them_and_plays_its_attack(){
+		let mut battle = round_in_progress();
+		let player_pos = battle.players[0].game_coord;
+		battle.enemies.push(Enemy::new(GameCoord{x: player_pos.x, y: player_pos.y + 12}));
+		battle.zombie_attacks(true);
+		let zombie = &battle.enemies[0];
+		assert_eq!(zombie.snapped_facing_vector, Direction::North);
+		assert_eq!(zombie.attack_anim, sprites::ZOMBIE_ATTACK_TICKS);
+	}
+
+	#[test]
+	fn a_zombie_chewing_a_wall_plays_its_attack_facing_the_wall(){
+		let mut battle = round_in_progress();
+		let tile = GridCoord{x: 6, y: 6};
+		battle.walls.push(WallSegment::new((tile.top_left(), tile.bottom_left())));
+		let mut zombie = Enemy::new(tile.center());
+		zombie.behavior = EnemyBehavior::AttackWalls(0, 1_000_000, Vec::new());
+		battle.enemies.push(zombie);
+		battle.zombie_attacks(false);
+		assert_eq!(battle.enemies[0].snapped_facing_vector, Direction::West);
+		assert!(battle.enemies[0].attack_anim > 0);
 	}
 }

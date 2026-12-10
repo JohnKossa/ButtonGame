@@ -6,6 +6,7 @@ pub(crate) mod projectiles;
 pub(crate) mod coordinates;
 pub(crate) mod ability_plots;
 pub(crate) mod ability_icons;
+pub(crate) mod sprites;
 pub(crate) mod ward;
 pub(crate) mod hud;
 pub(crate) mod battle_player;

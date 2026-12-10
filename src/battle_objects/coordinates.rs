@@ -119,7 +119,7 @@ impl PartialEq for GridCoord {
 	}
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Direction {North, South, East, West}
 
 impl Direction{
