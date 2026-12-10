@@ -1,13 +1,13 @@
-use std::collections::{HashSet};
+use std::collections::{HashMap, HashSet};
 use sdl2::pixels::Color;
 use sdl2::rect::{Point, Rect};
 use sdl2::render::{Texture, WindowCanvas};
 
 use crate::battle_objects::ability_plots::AbilityPlot;
 use crate::battle_objects::battle_player::Ability::{Armor, Blank, Build, ButtonPress, Heal, MeleeAttack, RangeAttack, Repair, Vision};
-use crate::battle_objects::battle_player::{BattlePlayerContext, PlayerState};
+use crate::battle_objects::battle_player::{BattlePlayerContext, PlayerState, MAX_PLAYERS};
 use crate::battle_objects::buildables::WallSegment;
-use crate::battle_objects::button::Button;
+use crate::battle_objects::button::{Button, ButtonState};
 use crate::battle_objects::camera::CameraState;
 use crate::battle_objects::coordinates::{Direction, GameCoord, GridCoord};
 use crate::battle_objects::enemy::{Enemy, EnemyBehavior};
@@ -15,10 +15,13 @@ use crate::battle_objects::hud::Hud;
 use crate::battle_objects::other_player::OtherPlayer;
 use crate::battle_objects::projectiles::FriendlyProjectile;
 use crate::game_context::{GameContext, GameObject};
-use crate::input::{get_player_intent_vector, DeviceId, InputManager};
+use crate::input::{get_player_intent_vector, DeviceId, InputManager, InputState};
+use crate::screens::start::StartScreenContext;
 use crate::sound_manager::SoundManager;
 use crate::utils::collisions::line_to_line_intersect;
 use crate::utils::pathing::path_to;
+use crate::utils::render_utils::render_text;
+use crate::TICK_RATE;
 
 #[derive(Clone)]
 pub enum BattleState{
@@ -27,10 +30,19 @@ pub enum BattleState{
 	Finished
 }
 
+/// How long a device has been holding Start during setup
+#[derive(Clone, Copy)]
+pub struct JoinHold{
+	pub ticks: u32,
+	/// The hold already joined or removed a player; Start must be released before it counts again
+	pub done: bool,
+}
+
 #[derive(Clone)]
 pub struct BattleContext{
 	pub state: BattleState,
-	pub player: BattlePlayerContext,
+	pub players: Vec<BattlePlayerContext>,
+	pub join_holds: HashMap<DeviceId, JoinHold>,
 	pub round_time: u32, //frame count for the battle context
 	pub camera_state: CameraState,
 	pub button: Button,
@@ -42,20 +54,16 @@ pub struct BattleContext{
 }
 
 impl BattleContext{
+	/// Start setup with one player, controlled by the device that pressed Start on the title screen
 	pub fn new(player_device: DeviceId) -> BattleContext{
+		let mut join_holds = HashMap::new();
+		//that device is probably still holding Start; don't let the hold count as a leave
+		join_holds.insert(player_device, JoinHold{ticks: 0, done: true});
 		BattleContext{
 			state: BattleState::Starting,//TODO change this to starting once we have state transitions
 			round_time: 0,
-			player: BattlePlayerContext{
-				facing_vector: 0.0,
-				state: PlayerState::Standing,
-				base_vision_range: 5,
-				ability_primary: Blank,
-				ability_secondary: Blank,
-				game_coord: GameCoord{ x:150, y:-150 },
-				snapped_facing_vector: Direction::East,
-				device: player_device,
-			},
+			players: vec![BattlePlayerContext::new(player_device, 0)],
+			join_holds,
 			button: Button::new(),
 			camera_state: CameraState::new(),
 			walls: Vec::new(),
@@ -87,8 +95,47 @@ impl BattleContext{
 		//hydrate from save state if one exists
 	}
 
+	/// Setup lasts until the button is pressed for the first time
+	pub fn in_setup(&self) -> bool{
+		matches!(self.button.state, ButtonState::NeverPressed)
+	}
+
+	/// Hold Start to join, hold it again to leave. A device that disconnects during setup leaves.
+	pub fn update_joins(&mut self, input_manager: &InputManager){
+		let hold_ticks_needed = TICK_RATE; //1 second
+		self.players.retain(|player| input_manager.is_connected(player.device));
+		self.join_holds.retain(|device, _| input_manager.is_connected(*device));
+		for (device, input) in input_manager.connected_devices(){
+			if !input.btn_start{
+				self.join_holds.remove(&device);
+				continue;
+			}
+			let hold = self.join_holds.entry(device).or_insert(JoinHold{ticks: 0, done: false});
+			if hold.done{
+				continue;
+			}
+			hold.ticks += 1;
+			if hold.ticks < hold_ticks_needed{
+				continue;
+			}
+			hold.done = true;
+			if let Some(index) = self.players.iter().position(|player| player.device == device){
+				self.players.remove(index);
+			}else if self.players.len() < MAX_PLAYERS{
+				let slot = (0..MAX_PLAYERS)
+					.find(|slot| self.players.iter().all(|player| player.slot != *slot))
+					.unwrap_or(0);
+				self.players.push(BattlePlayerContext::new(device, slot));
+			}
+		}
+	}
+
+	/// Shared fog of war: every square any player can see
 	pub fn get_visible_squares(&self) -> HashSet<GridCoord>{
-		let player = &self.player;
+		self.players.iter().flat_map(|player| self.visible_squares_for(player)).collect()
+	}
+
+	fn visible_squares_for(&self, player: &BattlePlayerContext) -> HashSet<GridCoord>{
 		let player_square = player.game_coord.to_grid_coord();
 		let center_square = GridCoord{x:0, y:0};
 		let mut visible_squares = vec![center_square];
@@ -171,49 +218,21 @@ impl BattleContext{
 		let GameContext::Battle(battle_context) = &mut game_obj.phase else {unreachable!("Game object is not in Battle phase")};
 		battle_context.round_time += 1;
 		let learning_timer = battle_context.get_learning_time();
-		let battle_player = &mut battle_context.player;
-		let input_state = input_manager.get(battle_player.device);
 
-		//check collisions
-		let player_grid_corner_coords = [
-			battle_player.game_coord.to_grid_coord().top_left(),
-			battle_player.game_coord.to_grid_coord().top_right(),
-			battle_player.game_coord.to_grid_coord().bottom_right(),
-			battle_player.game_coord.to_grid_coord().bottom_left()
-		];
-		//find wall above player if one exists
-		let top_wall: Option<&WallSegment> = battle_context.walls.iter().filter(|wall| wall.variant.blocks_players()).find(|wall| {
-			let wall_corners = (wall.endpoints.0, wall.endpoints.1);
-			return (player_grid_corner_coords[0] == wall_corners.0 && player_grid_corner_coords[1] == wall_corners.1) || (player_grid_corner_coords[0] == wall_corners.1 && player_grid_corner_coords[1] == wall_corners.0);
-		});
-		let right_wall: Option<&WallSegment> = battle_context.walls.iter().filter(|wall| wall.variant.blocks_players()).find(|wall| {
-			let wall_corners = (wall.endpoints.0, wall.endpoints.1);
-			return (player_grid_corner_coords[1] == wall_corners.0 && player_grid_corner_coords[2] == wall_corners.1) || (player_grid_corner_coords[1] == wall_corners.1 && player_grid_corner_coords[2] == wall_corners.0);
-		});
-		let bottom_wall: Option<&WallSegment> = battle_context.walls.iter().filter(|wall| wall.variant.blocks_players()).find(|wall| {
-			let wall_corners = (wall.endpoints.0, wall.endpoints.1);
-			return (player_grid_corner_coords[2] == wall_corners.0 && player_grid_corner_coords[3] == wall_corners.1) || (player_grid_corner_coords[2] == wall_corners.1 && player_grid_corner_coords[3] == wall_corners.0);
-		});
-		let left_wall: Option<&WallSegment> = battle_context.walls.iter().filter(|wall| wall.variant.blocks_players()).find(|wall| {
-			let wall_corners = (wall.endpoints.0, wall.endpoints.1);
-			return (player_grid_corner_coords[3] == wall_corners.0 && player_grid_corner_coords[0] == wall_corners.1) || (player_grid_corner_coords[3] == wall_corners.1 && player_grid_corner_coords[0] == wall_corners.0);
-		});
-		let player_collisions = battle_player.get_collisions(top_wall, right_wall, bottom_wall, left_wall);
-		if player_collisions.0{
-			//snap player to bottom of top wall
-			battle_player.game_coord.y = top_wall.unwrap().endpoints.0.y + GridCoord::grid_size()/2;
+		//players can only join or leave during setup, before the button is first pressed
+		if battle_context.in_setup(){
+			battle_context.update_joins(input_manager);
+			if battle_context.players.is_empty(){
+				//everyone left: back to the title screen
+				game_obj.player = None;
+				game_obj.phase = GameContext::StartScreen(StartScreenContext::new());
+				return;
+			}
 		}
-		if player_collisions.1{
-			//snap player to left of right wall
-			battle_player.game_coord.x = right_wall.unwrap().endpoints.0.x - GridCoord::grid_size()/2;
-		}
-		if player_collisions.2{
-			//snap player to top of bottom wall
-			battle_player.game_coord.y = bottom_wall.unwrap().endpoints.0.y - GridCoord::grid_size()/2;
-		}
-		if player_collisions.3{
-			//snap player to right of left wall
-			battle_player.game_coord.x = left_wall.unwrap().endpoints.0.x + GridCoord::grid_size()/2;
+
+		//check collisions for all players
+		for battle_player in &mut battle_context.players{
+			resolve_player_collisions(battle_player, &battle_context.walls);
 		}
 
 		//check collisions for all enemies
@@ -269,223 +288,24 @@ impl BattleContext{
 			BattleState::Live => {
 				//TODO check for received moves
 				//TODO update world
-				battle_context.camera_state.smooth_scroll(&battle_player.game_coord);
+				battle_context.camera_state.follow_players(&battle_context.players);
 				battle_context.button.update();
-				match (&battle_player.state, get_player_intent_vector(input_state), &input_state.btn_down, &input_state.btn_right){
-					(PlayerState::Standing, None, false, false) => (),
-					(PlayerState::Standing, Some(x), false, false) => {
-						battle_player.facing_vector = x;
-						battle_player.snapped_facing_vector = Direction::from_facing_vector(x);
-						const RUNNING_SPEED: f32 = BattlePlayerContext::running_speed();
-						battle_player.game_coord.y -= (battle_player.facing_vector.sin() * RUNNING_SPEED) as i32;
-						battle_player.game_coord.x += (battle_player.facing_vector.cos() * RUNNING_SPEED) as i32;
-						battle_player.state = PlayerState::Running;
-					},
-					(PlayerState::Standing,_, true, false) =>{
-						//if players are standing in a learning zone, switch to learning state
-						let player_grid = battle_player.game_coord.to_grid_coord();
-						let player_in_plot = battle_context.ability_plots.iter().find(|plot| plot.pos == player_grid);
-						if let Some(_) = player_in_plot {
-							battle_player.state = PlayerState::Learning(ActionButton::Primary, 0, learning_timer)
-						}else {
-							//otherwise, activate the ability assigned to primary
-							battle_player.state = match battle_player.ability_primary {
-								Blank => PlayerState::Standing,
-								MeleeAttack => PlayerState::MeleeAttacking(0, 25),
-								Armor => PlayerState::Standing,
-								RangeAttack => PlayerState::RangeTargeting,
-								Vision => PlayerState::Standing,
-								Build => PlayerState::BuildPlacing(0, 25),
-								Repair => PlayerState::Repairing(0, 25),
-								ButtonPress => PlayerState::ButtonPressing(0, 25),
-								Heal => PlayerState::Healing(0, 25)
-							}
-						}
-					},
-					(PlayerState::Standing,_, false, true) =>{
-						//if players are standing in a learning zone, switch to learning state
-						let player_grid = battle_player.game_coord.to_grid_coord();
-						let player_in_plot = battle_context.ability_plots.iter().find(|plot| plot.pos == player_grid);
-						if let Some(_) = player_in_plot {
-							battle_player.state = PlayerState::Learning(ActionButton::Secondary, 0, learning_timer)
-						}else{
-							//otherwise, activate the ability assigned to primary
-							battle_player.state = match battle_player.ability_secondary {
-								Blank => PlayerState::Standing,
-								MeleeAttack => PlayerState::MeleeAttacking(0,25),
-								Armor => PlayerState::Standing,
-								RangeAttack => PlayerState::RangeTargeting,
-								Vision => PlayerState::Standing,
-								Build => PlayerState::BuildPlacing(0, 25),
-								Repair => PlayerState::Repairing(0, 25),
-								ButtonPress => PlayerState::ButtonPressing(0, 25),
-								Heal => PlayerState::Healing(0, 25)
-							}
-						}
-					},
-					(PlayerState::Standing, _, true, true) => {
-						//both action buttons held: ignore until we decide what that should do
-					},
-					(PlayerState::Running, Some(x), false, false) => {
-						//still running
-						battle_player.facing_vector = x;
-						battle_player.snapped_facing_vector = Direction::from_facing_vector(x);
-						const RUNNING_SPEED: f32 = BattlePlayerContext::running_speed();
-						battle_player.game_coord.x += (battle_player.facing_vector.cos() * RUNNING_SPEED) as i32;
-						battle_player.game_coord.y -= (battle_player.facing_vector.sin() * RUNNING_SPEED) as i32;
-					},
-					(PlayerState::Running, _, true, false) =>{
-						battle_player.state = PlayerState::Learning(ActionButton::Primary, 0, learning_timer)
-					},
-					(PlayerState::Running, _, false, true) =>{
-						battle_player.state = PlayerState::Learning(ActionButton::Secondary, 0, learning_timer)
-					},
-					(PlayerState::Running, None, _, _) =>{
-						battle_player.state = PlayerState::Standing;
-					},
-					(PlayerState::Running, _, true, true) =>{
-						//both action buttons held: stop
-						battle_player.state = PlayerState::Standing;
-					},
-					(PlayerState::Learning(_,_,_),_,false,false) =>{
-						battle_player.state = PlayerState::Standing;
-					},
-					(PlayerState::Learning(ActionButton::Primary, curr, max), _, true, false) if curr < max => {
-						//if player is standing in a learning zone
-						let player_grid = battle_player.game_coord.to_grid_coord();
-						let player_in_plot = battle_context.ability_plots.iter().find(|plot| plot.pos == player_grid);
-						if let Some(_) = player_in_plot {
-							battle_player.state = PlayerState::Learning(ActionButton::Primary, curr+1, *max);
-						}else{
-							battle_player.state = PlayerState::Standing;
-						}
-					},
-					(PlayerState::Learning(ActionButton::Primary, curr, max), _, true, false) if curr >= max => {
-						let player_grid_square = battle_player.game_coord.to_grid_coord();
-						let active_plot = battle_context.ability_plots.iter()
-								.find(|plot| plot.pos == player_grid_square);
-						if let Some(plot) = active_plot {
-							battle_player.ability_primary = plot.ability;
-						}
-						battle_player.state = PlayerState::Standing;
-					},
-					(PlayerState::Learning(ActionButton::Secondary, curr, max), _, false, true) if curr < max => {
-						let player_grid = battle_player.game_coord.to_grid_coord();
-						let player_in_plot = battle_context.ability_plots.iter().find(|plot| plot.pos == player_grid);
-						if let Some(_) = player_in_plot {
-							battle_player.state = PlayerState::Learning(ActionButton::Secondary, curr+1, *max);
-						}else{
-							battle_player.state = PlayerState::Standing;
-						}
-					}
-					(PlayerState::Learning(ActionButton::Secondary, curr, max), _, false, true) if curr >= max => {
-						let player_grid_square = battle_player.game_coord.to_grid_coord();
-						let active_plot = battle_context.ability_plots.iter()
-								.find(|plot| plot.pos == player_grid_square);
-						if let Some(plot) = active_plot {
-							battle_player.ability_secondary = plot.ability;
-						}
-						battle_player.state = PlayerState::Standing;
-					},
-					(PlayerState::Learning(_,_,_), _, _, _) => {
-						//switched buttons or pressed both mid-learn: cancel
-						battle_player.state = PlayerState::Standing;
-					},
-					(PlayerState::BuildPlacing(_,_), None, false, false) => {
-						battle_player.state = PlayerState::Standing;
-					},
-					(PlayerState::BuildPlacing(_,_), Some(angle), false, false) => {
-						battle_player.state = PlayerState::Running;
-						battle_player.facing_vector = angle;
-						battle_player.snapped_facing_vector = Direction::from_facing_vector(angle);
-					},
-					(PlayerState::BuildPlacing(curr, max), facing, true, false) if curr < max => {
-						if let Some(x) = facing {
-							battle_player.snapped_facing_vector = Direction::from_facing_vector(x);
-							battle_player.facing_vector = x;
-						}
-						battle_player.state = match battle_player.ability_primary {
-							Build => PlayerState::BuildPlacing(curr+1, *max),
-							_ => PlayerState::Standing
-						};
-					},
-					(PlayerState::BuildPlacing(curr, max), _, true, false) if curr >= max => {
-						if let Build = battle_player.ability_primary {
-							let build_endpoints = match battle_player.snapped_facing_vector{
-								Direction::North => (battle_player.game_coord.to_grid_coord().top_left(), battle_player.game_coord.to_grid_coord().top_right()),
-								Direction::South => (battle_player.game_coord.to_grid_coord().bottom_left(), battle_player.game_coord.to_grid_coord().bottom_right()),
-								Direction::West => (battle_player.game_coord.to_grid_coord().top_left(), battle_player.game_coord.to_grid_coord().bottom_left()),
-								Direction::East => (battle_player.game_coord.to_grid_coord().top_right(), battle_player.game_coord.to_grid_coord().bottom_right())
-							};
-							let new_wall = WallSegment::new(build_endpoints);
-							if battle_context.walls.iter().all(|wall| wall.endpoints != new_wall.endpoints){
-								battle_context.walls.push(new_wall);
-							}
-						}
-						battle_player.state = PlayerState::Standing;
-					},
-					(PlayerState::BuildPlacing(curr, max), facing, false, true) if curr < max => {
-						if let Some(x) = facing {
-							battle_player.snapped_facing_vector = Direction::from_facing_vector(x);
-							battle_player.facing_vector = x;
-						}
-						battle_player.state = match battle_player.ability_secondary {
-							Build => PlayerState::BuildPlacing(curr+1, *max),
-							_ => PlayerState::Standing
-						};
-					},
-					(PlayerState::BuildPlacing(curr, max), _, false, true) if curr >= max => {
-						if let Build = battle_player.ability_secondary {
-							let build_endpoints = match battle_player.snapped_facing_vector{
-								Direction::North => (battle_player.game_coord.to_grid_coord().top_left(), battle_player.game_coord.to_grid_coord().top_right()),
-								Direction::South => (battle_player.game_coord.to_grid_coord().bottom_left(), battle_player.game_coord.to_grid_coord().bottom_right()),
-								Direction::West => (battle_player.game_coord.to_grid_coord().top_left(), battle_player.game_coord.to_grid_coord().bottom_left()),
-								Direction::East => (battle_player.game_coord.to_grid_coord().top_right(), battle_player.game_coord.to_grid_coord().bottom_right())
-							};
-							let new_wall = WallSegment::new(build_endpoints);
-							if battle_context.walls.iter().all(|wall| wall.endpoints != new_wall.endpoints){
-								battle_context.walls.push(new_wall);
-							}
-						}
-						battle_player.state = PlayerState::Standing;
-					},
-					(PlayerState::BuildPlacing(_, _), _, _, _) => {
-						//switched buttons or pressed both mid-build: cancel
-						battle_player.state = PlayerState::Standing;
-					},
-					(PlayerState::MeleeAttacking(_,_), _, _, _) => {
-						battle_player.state = PlayerState::Standing;
-						//TODO implement
-					},
-					(PlayerState::RangeTargeting, _, _, _) =>{
-						battle_player.state = PlayerState::Standing;
-						//TODO implement
-					},
-					(PlayerState::Healing(_,_), _, _, _) =>{
-						battle_player.state = PlayerState::Standing;
-						//TODO implement
-					},
-					(PlayerState::Repairing(_,_), _, _, _) =>{
-						battle_player.state = PlayerState::Standing;
-						//TODO implement
-					},
-					(PlayerState::ButtonPressing(_, _), _, _, _) =>{
-						battle_player.state = PlayerState::Standing;
-						//TODO implement
-					},
-					(PlayerState::RangeAttacking(_,_), _, _, _) | (PlayerState::BuildChoosing, _, _, _) =>{
-						battle_player.state = PlayerState::Standing;
-						//TODO implement
-					},
+				for battle_player in &mut battle_context.players{
+					let input_state = input_manager.get(battle_player.device);
+					update_player(battle_player, input_state, &battle_context.ability_plots, &mut battle_context.walls, learning_timer);
 				}
+				let player_squares: Vec<GridCoord> = battle_context.players.iter().map(|p| p.game_coord.to_grid_coord()).collect();
 				//TODO handle enemy moves
 				let all_enemies = battle_context.enemies.clone();
 				for enemy in &mut battle_context.enemies{
 					match &enemy.behavior{
 						EnemyBehavior::Idle => {
 							//if player is within 5 squares of enemy, switch to attacking
-							let player_square = battle_player.clone().game_coord.to_grid_coord();
+							//target the nearest player
 							let enemy_square = enemy.pos.to_grid_coord();
+							let Some(player_square) = player_squares.iter().copied().min_by(|a, b| {
+								a.pythagorean_distance_to(&enemy_square).partial_cmp(&b.pythagorean_distance_to(&enemy_square)).unwrap()
+							}) else { continue; };
 							let player_distance = player_square.pythagorean_distance_to(&enemy_square);
 							let walls = &battle_context.walls;
 							let enemy_coords =  all_enemies.iter().map(|enemy| enemy.pos.to_grid_coord()).collect::<Vec<GridCoord>>();
@@ -702,10 +522,395 @@ pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ct
 	for ability_plot in &ctx.ability_plots{
 		ability_plot.render(canvas, background_texture, ctx);
 	}
-	ctx.player.render(canvas, background_texture, ctx);
+	for player in &ctx.players{
+		player.render(canvas, background_texture, ctx);
+	}
 	for enemy in &ctx.enemies{
 		enemy.render(canvas, background_texture, ctx);
 	}
-	Hud::from_player(&ctx.player).render(canvas, background_texture, ctx);
+	for player in &ctx.players{
+		Hud::from_player(player).render(canvas, background_texture, ctx);
+	}
+	if ctx.in_setup(){
+		let ttf_context = sdl2::ttf::init().unwrap();
+		render_text(canvas, &ttf_context, "Hold Start to join or leave", 32, Color::WHITE, Rect::new((canvas_size.0 as i32 - 360)/2, canvas_size.1 as i32 - 60, 360, 40));
+	}
 	canvas.present();
+}
+/// Push a player back out of any wall they've moved into. Doors don't block players.
+fn resolve_player_collisions(battle_player: &mut BattlePlayerContext, walls: &[WallSegment]){
+	let player_grid_corner_coords = [
+		battle_player.game_coord.to_grid_coord().top_left(),
+		battle_player.game_coord.to_grid_coord().top_right(),
+		battle_player.game_coord.to_grid_coord().bottom_right(),
+		battle_player.game_coord.to_grid_coord().bottom_left()
+	];
+	//find wall above player if one exists
+	let top_wall: Option<&WallSegment> = walls.iter().filter(|wall| wall.variant.blocks_players()).find(|wall| {
+		let wall_corners = (wall.endpoints.0, wall.endpoints.1);
+		return (player_grid_corner_coords[0] == wall_corners.0 && player_grid_corner_coords[1] == wall_corners.1) || (player_grid_corner_coords[0] == wall_corners.1 && player_grid_corner_coords[1] == wall_corners.0);
+	});
+	let right_wall: Option<&WallSegment> = walls.iter().filter(|wall| wall.variant.blocks_players()).find(|wall| {
+		let wall_corners = (wall.endpoints.0, wall.endpoints.1);
+		return (player_grid_corner_coords[1] == wall_corners.0 && player_grid_corner_coords[2] == wall_corners.1) || (player_grid_corner_coords[1] == wall_corners.1 && player_grid_corner_coords[2] == wall_corners.0);
+	});
+	let bottom_wall: Option<&WallSegment> = walls.iter().filter(|wall| wall.variant.blocks_players()).find(|wall| {
+		let wall_corners = (wall.endpoints.0, wall.endpoints.1);
+		return (player_grid_corner_coords[2] == wall_corners.0 && player_grid_corner_coords[3] == wall_corners.1) || (player_grid_corner_coords[2] == wall_corners.1 && player_grid_corner_coords[3] == wall_corners.0);
+	});
+	let left_wall: Option<&WallSegment> = walls.iter().filter(|wall| wall.variant.blocks_players()).find(|wall| {
+		let wall_corners = (wall.endpoints.0, wall.endpoints.1);
+		return (player_grid_corner_coords[3] == wall_corners.0 && player_grid_corner_coords[0] == wall_corners.1) || (player_grid_corner_coords[3] == wall_corners.1 && player_grid_corner_coords[0] == wall_corners.0);
+	});
+	let player_collisions = battle_player.get_collisions(top_wall, right_wall, bottom_wall, left_wall);
+	if player_collisions.0{
+		//snap player to bottom of top wall
+		battle_player.game_coord.y = top_wall.unwrap().endpoints.0.y + GridCoord::grid_size()/2;
+	}
+	if player_collisions.1{
+		//snap player to left of right wall
+		battle_player.game_coord.x = right_wall.unwrap().endpoints.0.x - GridCoord::grid_size()/2;
+	}
+	if player_collisions.2{
+		//snap player to top of bottom wall
+		battle_player.game_coord.y = bottom_wall.unwrap().endpoints.0.y - GridCoord::grid_size()/2;
+	}
+	if player_collisions.3{
+		//snap player to right of left wall
+		battle_player.game_coord.x = left_wall.unwrap().endpoints.0.x + GridCoord::grid_size()/2;
+	}
+}
+
+/// Advance one player's state machine (moving, learning, building, ...) from their device's input
+fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputState, ability_plots: &[AbilityPlot], walls: &mut Vec<WallSegment>, learning_timer: u32){
+	match (&battle_player.state, get_player_intent_vector(input_state), &input_state.btn_down, &input_state.btn_right){
+		(PlayerState::Standing, None, false, false) => (),
+		(PlayerState::Standing, Some(x), false, false) => {
+			battle_player.facing_vector = x;
+			battle_player.snapped_facing_vector = Direction::from_facing_vector(x);
+			const RUNNING_SPEED: f32 = BattlePlayerContext::running_speed();
+			battle_player.game_coord.y -= (battle_player.facing_vector.sin() * RUNNING_SPEED) as i32;
+			battle_player.game_coord.x += (battle_player.facing_vector.cos() * RUNNING_SPEED) as i32;
+			battle_player.state = PlayerState::Running;
+		},
+		(PlayerState::Standing,_, true, false) =>{
+			//if players are standing in a learning zone, switch to learning state
+			let player_grid = battle_player.game_coord.to_grid_coord();
+			let player_in_plot = ability_plots.iter().find(|plot| plot.pos == player_grid);
+			if let Some(_) = player_in_plot {
+				battle_player.state = PlayerState::Learning(ActionButton::Primary, 0, learning_timer)
+			}else {
+				//otherwise, activate the ability assigned to primary
+				battle_player.state = match battle_player.ability_primary {
+					Blank => PlayerState::Standing,
+					MeleeAttack => PlayerState::MeleeAttacking(0, 25),
+					Armor => PlayerState::Standing,
+					RangeAttack => PlayerState::RangeTargeting,
+					Vision => PlayerState::Standing,
+					Build => PlayerState::BuildPlacing(0, 25),
+					Repair => PlayerState::Repairing(0, 25),
+					ButtonPress => PlayerState::ButtonPressing(0, 25),
+					Heal => PlayerState::Healing(0, 25)
+				}
+			}
+		},
+		(PlayerState::Standing,_, false, true) =>{
+			//if players are standing in a learning zone, switch to learning state
+			let player_grid = battle_player.game_coord.to_grid_coord();
+			let player_in_plot = ability_plots.iter().find(|plot| plot.pos == player_grid);
+			if let Some(_) = player_in_plot {
+				battle_player.state = PlayerState::Learning(ActionButton::Secondary, 0, learning_timer)
+			}else{
+				//otherwise, activate the ability assigned to primary
+				battle_player.state = match battle_player.ability_secondary {
+					Blank => PlayerState::Standing,
+					MeleeAttack => PlayerState::MeleeAttacking(0,25),
+					Armor => PlayerState::Standing,
+					RangeAttack => PlayerState::RangeTargeting,
+					Vision => PlayerState::Standing,
+					Build => PlayerState::BuildPlacing(0, 25),
+					Repair => PlayerState::Repairing(0, 25),
+					ButtonPress => PlayerState::ButtonPressing(0, 25),
+					Heal => PlayerState::Healing(0, 25)
+				}
+			}
+		},
+		(PlayerState::Standing, _, true, true) => {
+			//both action buttons held: ignore until we decide what that should do
+		},
+		(PlayerState::Running, Some(x), false, false) => {
+			//still running
+			battle_player.facing_vector = x;
+			battle_player.snapped_facing_vector = Direction::from_facing_vector(x);
+			const RUNNING_SPEED: f32 = BattlePlayerContext::running_speed();
+			battle_player.game_coord.x += (battle_player.facing_vector.cos() * RUNNING_SPEED) as i32;
+			battle_player.game_coord.y -= (battle_player.facing_vector.sin() * RUNNING_SPEED) as i32;
+		},
+		(PlayerState::Running, _, true, false) =>{
+			battle_player.state = PlayerState::Learning(ActionButton::Primary, 0, learning_timer)
+		},
+		(PlayerState::Running, _, false, true) =>{
+			battle_player.state = PlayerState::Learning(ActionButton::Secondary, 0, learning_timer)
+		},
+		(PlayerState::Running, None, _, _) =>{
+			battle_player.state = PlayerState::Standing;
+		},
+		(PlayerState::Running, _, true, true) =>{
+			//both action buttons held: stop
+			battle_player.state = PlayerState::Standing;
+		},
+		(PlayerState::Learning(_,_,_),_,false,false) =>{
+			battle_player.state = PlayerState::Standing;
+		},
+		(PlayerState::Learning(ActionButton::Primary, curr, max), _, true, false) if curr < max => {
+			//if player is standing in a learning zone
+			let player_grid = battle_player.game_coord.to_grid_coord();
+			let player_in_plot = ability_plots.iter().find(|plot| plot.pos == player_grid);
+			if let Some(_) = player_in_plot {
+				battle_player.state = PlayerState::Learning(ActionButton::Primary, curr+1, *max);
+			}else{
+				battle_player.state = PlayerState::Standing;
+			}
+		},
+		(PlayerState::Learning(ActionButton::Primary, curr, max), _, true, false) if curr >= max => {
+			let player_grid_square = battle_player.game_coord.to_grid_coord();
+			let active_plot = ability_plots.iter()
+					.find(|plot| plot.pos == player_grid_square);
+			if let Some(plot) = active_plot {
+				battle_player.ability_primary = plot.ability;
+			}
+			battle_player.state = PlayerState::Standing;
+		},
+		(PlayerState::Learning(ActionButton::Secondary, curr, max), _, false, true) if curr < max => {
+			let player_grid = battle_player.game_coord.to_grid_coord();
+			let player_in_plot = ability_plots.iter().find(|plot| plot.pos == player_grid);
+			if let Some(_) = player_in_plot {
+				battle_player.state = PlayerState::Learning(ActionButton::Secondary, curr+1, *max);
+			}else{
+				battle_player.state = PlayerState::Standing;
+			}
+		}
+		(PlayerState::Learning(ActionButton::Secondary, curr, max), _, false, true) if curr >= max => {
+			let player_grid_square = battle_player.game_coord.to_grid_coord();
+			let active_plot = ability_plots.iter()
+					.find(|plot| plot.pos == player_grid_square);
+			if let Some(plot) = active_plot {
+				battle_player.ability_secondary = plot.ability;
+			}
+			battle_player.state = PlayerState::Standing;
+		},
+		(PlayerState::Learning(_,_,_), _, _, _) => {
+			//switched buttons or pressed both mid-learn: cancel
+			battle_player.state = PlayerState::Standing;
+		},
+		(PlayerState::BuildPlacing(_,_), None, false, false) => {
+			battle_player.state = PlayerState::Standing;
+		},
+		(PlayerState::BuildPlacing(_,_), Some(angle), false, false) => {
+			battle_player.state = PlayerState::Running;
+			battle_player.facing_vector = angle;
+			battle_player.snapped_facing_vector = Direction::from_facing_vector(angle);
+		},
+		(PlayerState::BuildPlacing(curr, max), facing, true, false) if curr < max => {
+			if let Some(x) = facing {
+				battle_player.snapped_facing_vector = Direction::from_facing_vector(x);
+				battle_player.facing_vector = x;
+			}
+			battle_player.state = match battle_player.ability_primary {
+				Build => PlayerState::BuildPlacing(curr+1, *max),
+				_ => PlayerState::Standing
+			};
+		},
+		(PlayerState::BuildPlacing(curr, max), _, true, false) if curr >= max => {
+			if let Build = battle_player.ability_primary {
+				let build_endpoints = match battle_player.snapped_facing_vector{
+					Direction::North => (battle_player.game_coord.to_grid_coord().top_left(), battle_player.game_coord.to_grid_coord().top_right()),
+					Direction::South => (battle_player.game_coord.to_grid_coord().bottom_left(), battle_player.game_coord.to_grid_coord().bottom_right()),
+					Direction::West => (battle_player.game_coord.to_grid_coord().top_left(), battle_player.game_coord.to_grid_coord().bottom_left()),
+					Direction::East => (battle_player.game_coord.to_grid_coord().top_right(), battle_player.game_coord.to_grid_coord().bottom_right())
+				};
+				let new_wall = WallSegment::new(build_endpoints);
+				if walls.iter().all(|wall| wall.endpoints != new_wall.endpoints){
+					walls.push(new_wall);
+				}
+			}
+			battle_player.state = PlayerState::Standing;
+		},
+		(PlayerState::BuildPlacing(curr, max), facing, false, true) if curr < max => {
+			if let Some(x) = facing {
+				battle_player.snapped_facing_vector = Direction::from_facing_vector(x);
+				battle_player.facing_vector = x;
+			}
+			battle_player.state = match battle_player.ability_secondary {
+				Build => PlayerState::BuildPlacing(curr+1, *max),
+				_ => PlayerState::Standing
+			};
+		},
+		(PlayerState::BuildPlacing(curr, max), _, false, true) if curr >= max => {
+			if let Build = battle_player.ability_secondary {
+				let build_endpoints = match battle_player.snapped_facing_vector{
+					Direction::North => (battle_player.game_coord.to_grid_coord().top_left(), battle_player.game_coord.to_grid_coord().top_right()),
+					Direction::South => (battle_player.game_coord.to_grid_coord().bottom_left(), battle_player.game_coord.to_grid_coord().bottom_right()),
+					Direction::West => (battle_player.game_coord.to_grid_coord().top_left(), battle_player.game_coord.to_grid_coord().bottom_left()),
+					Direction::East => (battle_player.game_coord.to_grid_coord().top_right(), battle_player.game_coord.to_grid_coord().bottom_right())
+				};
+				let new_wall = WallSegment::new(build_endpoints);
+				if walls.iter().all(|wall| wall.endpoints != new_wall.endpoints){
+					walls.push(new_wall);
+				}
+			}
+			battle_player.state = PlayerState::Standing;
+		},
+		(PlayerState::BuildPlacing(_, _), _, _, _) => {
+			//switched buttons or pressed both mid-build: cancel
+			battle_player.state = PlayerState::Standing;
+		},
+		(PlayerState::MeleeAttacking(_,_), _, _, _) => {
+			battle_player.state = PlayerState::Standing;
+			//TODO implement
+		},
+		(PlayerState::RangeTargeting, _, _, _) =>{
+			battle_player.state = PlayerState::Standing;
+			//TODO implement
+		},
+		(PlayerState::Healing(_,_), _, _, _) =>{
+			battle_player.state = PlayerState::Standing;
+			//TODO implement
+		},
+		(PlayerState::Repairing(_,_), _, _, _) =>{
+			battle_player.state = PlayerState::Standing;
+			//TODO implement
+		},
+		(PlayerState::ButtonPressing(_, _), _, _, _) =>{
+			battle_player.state = PlayerState::Standing;
+			//TODO implement
+		},
+		(PlayerState::RangeAttacking(_,_), _, _, _) | (PlayerState::BuildChoosing, _, _, _) =>{
+			battle_player.state = PlayerState::Standing;
+			//TODO implement
+		},
+	}
+}
+
+#[cfg(test)]
+mod join_tests {
+	use super::*;
+	use crate::game_context::Player;
+
+	const PAD_A: DeviceId = DeviceId::Gamepad(7);
+	const PAD_B: DeviceId = DeviceId::Gamepad(8);
+
+	fn hold_start(battle: &mut BattleContext, input: &mut InputManager, device: DeviceId, ticks: u32){
+		input.input_for_test(device).btn_start = true;
+		for _ in 0..ticks{
+			battle.update_joins(input);
+		}
+	}
+
+	fn release_start(battle: &mut BattleContext, input: &mut InputManager, device: DeviceId){
+		input.input_for_test(device).btn_start = false;
+		battle.update_joins(input);
+	}
+
+	fn devices(battle: &BattleContext) -> Vec<DeviceId>{
+		battle.players.iter().map(|p| p.device).collect()
+	}
+
+	#[test]
+	fn title_device_still_holding_start_does_not_leave(){
+		let mut input = InputManager::new();
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		hold_start(&mut battle, &mut input, DeviceId::Keyboard, TICK_RATE * 3);
+		assert_eq!(devices(&battle), vec![DeviceId::Keyboard]);
+	}
+
+	#[test]
+	fn holding_start_for_a_second_joins_and_a_tap_does_not(){
+		let mut input = InputManager::new();
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		hold_start(&mut battle, &mut input, PAD_A, TICK_RATE - 1);
+		release_start(&mut battle, &mut input, PAD_A);
+		assert_eq!(battle.players.len(), 1, "a short hold must not join");
+		hold_start(&mut battle, &mut input, PAD_A, TICK_RATE);
+		assert_eq!(devices(&battle), vec![DeviceId::Keyboard, PAD_A]);
+		assert_eq!(battle.players[1].slot, 1);
+	}
+
+	#[test]
+	fn joining_requires_release_before_leaving(){
+		let mut input = InputManager::new();
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		hold_start(&mut battle, &mut input, PAD_A, TICK_RATE);
+		assert_eq!(battle.players.len(), 2);
+		for _ in 0..TICK_RATE * 2{
+			hold_start(&mut battle, &mut input, PAD_A, 1);
+			assert_eq!(battle.players.len(), 2, "one long hold joins once and does not then leave");
+		}
+		release_start(&mut battle, &mut input, PAD_A);
+		hold_start(&mut battle, &mut input, PAD_A, TICK_RATE);
+		assert_eq!(devices(&battle), vec![DeviceId::Keyboard]);
+	}
+
+	#[test]
+	fn freed_slot_is_reused_and_player_count_is_capped(){
+		let mut input = InputManager::new();
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		for id in 1..=5{
+			hold_start(&mut battle, &mut input, DeviceId::Gamepad(id), TICK_RATE);
+		}
+		assert_eq!(battle.players.len(), MAX_PLAYERS);
+		//slot 1's player leaves, then the waiting fifth pad joins into slot 1
+		release_start(&mut battle, &mut input, DeviceId::Gamepad(1));
+		hold_start(&mut battle, &mut input, DeviceId::Gamepad(1), TICK_RATE);
+		release_start(&mut battle, &mut input, DeviceId::Gamepad(5));
+		hold_start(&mut battle, &mut input, DeviceId::Gamepad(5), TICK_RATE);
+		let joined = battle.players.iter().find(|p| p.device == DeviceId::Gamepad(5)).unwrap();
+		assert_eq!(joined.slot, 1);
+	}
+
+	#[test]
+	fn disconnect_during_setup_removes_the_player(){
+		let mut input = InputManager::new();
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		hold_start(&mut battle, &mut input, PAD_B, TICK_RATE);
+		assert_eq!(battle.players.len(), 2);
+		input.disconnect_for_test(PAD_B);
+		battle.update_joins(&input);
+		assert_eq!(devices(&battle), vec![DeviceId::Keyboard]);
+	}
+
+	#[test]
+	fn everyone_leaving_returns_to_the_title_screen(){
+		let mut input = InputManager::new();
+		let mut sound = SoundManager::new();
+		let mut game = GameObject{
+			phase: GameContext::Battle(BattleContext::new(PAD_A)),
+			player: Some(Player{device: PAD_A}),
+		};
+		//skip the Starting state, which starts the music
+		if let GameContext::Battle(battle) = &mut game.phase{
+			battle.state = BattleState::Live;
+		}
+		input.input_for_test(PAD_A).btn_start = false;
+		BattleContext::handle_tick(&mut game, &input, &mut sound);
+		input.input_for_test(PAD_A).btn_start = true;
+		for _ in 0..TICK_RATE{
+			BattleContext::handle_tick(&mut game, &input, &mut sound);
+		}
+		assert!(matches!(game.phase, GameContext::StartScreen(_)));
+		assert!(game.player.is_none());
+	}
+
+	#[test]
+	fn camera_zooms_out_to_fit_spread_out_players(){
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		let mut far = BattlePlayerContext::new(PAD_A, 1);
+		far.game_coord = GameCoord{x: 2000, y: 0};
+		battle.players.push(far);
+		for _ in 0..200{
+			battle.camera_state.follow_players(&battle.players);
+		}
+		assert!(battle.camera_state.scale < 0.6, "scale was {}", battle.camera_state.scale);
+		assert!(battle.camera_state.pos.x > 800 && battle.camera_state.pos.x < 1200, "camera x was {}", battle.camera_state.pos.x);
+	}
 }

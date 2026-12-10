@@ -19,6 +19,7 @@ A top-down, grid-based co-op survival game. A team defends a button in the centr
 3. **Survive.** Zombies spawn at the edge of the map and close in. The button activates at random intervals; someone must press it before its countdown ends.
 4. **Ramp.** Over time, more zombies are on the field at once, and the button activates more often with shorter countdowns.
 5. **Lose.** The round ends when an active button's countdown reaches zero. Score is time survived.
+6. **Reset.** All zombies and walls disappear, every player is moved back around the button, the survival time is shown on screen, and the game returns to setup. Players stay joined, so the team can go again straight away.
 
 ## The button
 
@@ -43,7 +44,7 @@ A top-down, grid-based co-op survival game. A team defends a button in the centr
 
 ## Map and visibility
 
-- The world is a square grid. Grid-snapped rules: walls sit on tile edges, and attacks, heals and targeting work on whole tiles.
+- The world is an unbounded square grid. Grid-snapped rules: walls sit on tile edges, and attacks, heals and targeting work on whole tiles.
 - **Shared fog of war:** the whole team sees whatever any player can see. A tile that no one can see is hidden, and enemies in it can't be targeted.
 - **Each player's sight has two parts:**
   - **Near sight:** the 3×3 block of tiles centred on the player. Tiles in it that a wall cuts off stay hidden.
@@ -92,7 +93,7 @@ Passive. Uses the normal sight rules with bigger numbers:
 | | Normal | With Vision |
 |---|---|---|
 | Near sight | 3×3 | 5×5 |
-| Ray range | 5 tiles | 8 tiles |
+| Ray range | 5 tiles | 10 tiles |
 
 Walls block it exactly as they block normal sight. Designed to pair with Ranged, but also useful for scouting and spotting for the team.
 
@@ -132,7 +133,7 @@ Restores health to every player touching the tile in front of the healer, includ
 
 ## Enemies (zombies)
 
-- Spawn at the edges of the map. The number on the field at once increases over the round.
+- Spawn in clusters around a ring centred on the button. The ring's radius is the distance from the button to the furthest wall, plus 8 tiles (just 8 tiles when there are no walls), so zombies always appear outside the base. The number on the field at once increases over the round.
 - **Default target:** pathfind (A*) to the button.
 - **Aggro:** if a player comes within a detection radius, switch target to that player.
 - **Blocked:** if pathfinding fails (the button is fully enclosed, or a zombie is stuck behind others in a choke point), attack the nearest wall until it breaks.
@@ -199,11 +200,12 @@ Numbers the design or code already commits to. Everything marked *TBD* needs a v
 | Ranged targeting cone | 30° |
 | Wall durability tiers | 3 |
 | Near sight (normal / Vision) | 3×3 / 5×5 |
-| Ray range (normal / Vision) | 5 / 8 tiles |
+| Ray range (normal / Vision) | 5 / 10 tiles (Vision value under review) |
 | Tile size | 20 world units |
 | Build / Repair / Heal bar lengths | *TBD* |
-| Ranged range | *TBD* (longer than 8 tiles?) |
-| Player / zombie / wall health and damage | *TBD* |
+| Ranged range | *TBD* (longer than 10 tiles?) |
+| Zombie spawn ring radius | furthest wall + 8 tiles |
+| Player / zombie / wall health and damage | Code defaults for now (100 health, zombie attack 12) |
 | Zombie speed, detection radius | *TBD* |
 | Zombies on field (start → max) and ramp rate | *TBD* |
 

@@ -101,6 +101,15 @@ impl InputManager{
 		self.devices.get(&device).unwrap_or(&NO_INPUT)
 	}
 
+	pub fn is_connected(&self, device: DeviceId) -> bool{
+		self.devices.contains_key(&device)
+	}
+
+	/// Every connected device and its current input
+	pub fn connected_devices(&self) -> impl Iterator<Item = (DeviceId, &InputState)>{
+		self.devices.iter().map(|(id, state)| (*id, state))
+	}
+
 	/// The first connected device currently holding Start, if any.
 	pub fn device_pressing_start(&self) -> Option<DeviceId>{
 		self.devices.iter().find(|(_, state)| state.btn_start).map(|(id, _)| *id)
@@ -136,6 +145,18 @@ impl InputManager{
 			},
 			_ => {}
 		}
+	}
+
+	/// Tests: set a device's input directly, connecting it if needed
+	#[cfg(test)]
+	pub fn input_for_test(&mut self, device: DeviceId) -> &mut InputState{
+		self.device_mut(device)
+	}
+
+	/// Tests: simulate a controller being unplugged
+	#[cfg(test)]
+	pub fn disconnect_for_test(&mut self, device: DeviceId){
+		self.devices.remove(&device);
 	}
 
 	fn device_mut(&mut self, device: DeviceId) -> &mut InputState{

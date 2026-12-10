@@ -2,7 +2,7 @@ use sdl2::render::{Texture, WindowCanvas};
 use sdl2::rect::{Point, Rect};
 use sdl2::pixels::Color;
 use crate::battle_objects::buildables::WallSegment;
-use crate::battle_objects::coordinates::{Direction, GameCoord};
+use crate::battle_objects::coordinates::{Direction, GameCoord, GridCoord};
 use crate::input::DeviceId;
 use crate::screens::battle::{ActionButton, BattleContext, BattleRenderable};
 use crate::utils::collisions::line_to_square_intersect;
@@ -19,9 +19,68 @@ pub struct BattlePlayerContext{
 	pub state: PlayerState,
 	/// The input device that controls this player
 	pub device: DeviceId,
+	/// 0..MAX_PLAYERS. Decides spawn point and colour.
+	pub slot: usize,
 }
 
+pub const MAX_PLAYERS: usize = 4;
+
 impl BattlePlayerContext{
+	pub fn new(device: DeviceId, slot: usize) -> BattlePlayerContext{
+		BattlePlayerContext{
+			game_coord: BattlePlayerContext::spawn_point(slot),
+			facing_vector: 0.0,
+			base_vision_range: 5,
+			ability_primary: Ability::Blank,
+			ability_secondary: Ability::Blank,
+			snapped_facing_vector: Direction::East,
+			state: PlayerState::Standing,
+			device,
+			slot,
+		}
+	}
+
+	/// The tile next to the button where this slot's player spawns
+	pub fn spawn_point(slot: usize) -> GameCoord{
+		let tile = match slot % MAX_PLAYERS{
+			0 => GridCoord{x: 0, y: -1},
+			1 => GridCoord{x: 1, y: 0},
+			2 => GridCoord{x: 0, y: 1},
+			_ => GridCoord{x: -1, y: 0},
+		};
+		tile.center()
+	}
+
+	pub fn color(&self) -> Color{
+		match self.slot % MAX_PLAYERS{
+			0 => Color::RGB(230, 60, 60),
+			1 => Color::RGB(60, 130, 240),
+			2 => Color::RGB(60, 200, 90),
+			_ => Color::RGB(240, 200, 40),
+		}
+	}
+
+	/// Where this player's sight cone reaches: the tip, and the two far corners.
+	/// Matches the current sight shape in BattleContext::visible_squares_for
+	/// (a cone that widens by one tile per tile of distance).
+	pub fn vision_cone_extent(&self) -> [GameCoord; 3]{
+		let reach = self.get_vision_range() as i32 * GridCoord::grid_size();
+		let (fx, fy) = match self.snapped_facing_vector{
+			Direction::North => (0, -1),
+			Direction::South => (0, 1),
+			Direction::East => (1, 0),
+			Direction::West => (-1, 0),
+		};
+		//perpendicular to the facing direction
+		let (sx, sy) = (fy, fx);
+		let pos = self.game_coord;
+		[
+			GameCoord{x: pos.x + fx*reach, y: pos.y + fy*reach},
+			GameCoord{x: pos.x + fx*reach + sx*reach, y: pos.y + fy*reach + sy*reach},
+			GameCoord{x: pos.x + fx*reach - sx*reach, y: pos.y + fy*reach - sy*reach},
+		]
+	}
+
 	const fn width() -> u32{
 		16
 	}
@@ -92,7 +151,7 @@ impl BattlePlayerContext{
 
 impl BattleRenderable for BattlePlayerContext{
 	fn render(&self, canvas: &mut WindowCanvas, _background_texture: &Texture, ctx: &BattleContext){
-		let player = &ctx.player;
+		let player = self;
 		let camera = &ctx.camera_state;
 		let canvas_size = canvas.output_size().unwrap();
 		let player_rect = Rect::from_center(
@@ -103,19 +162,8 @@ impl BattleRenderable for BattlePlayerContext{
 			(camera.scale * BattlePlayerContext::width() as f32) as u32,
 			(camera.scale * BattlePlayerContext::width() as f32) as u32);
 		let player_facing_indicator_points = player.edge_coords(BattlePlayerContext::width(), camera.scale, camera.pos, canvas_size);
-		let player_color = match player.state{
-			PlayerState::Standing => Color::RED,
-			PlayerState::Running => Color::YELLOW,
-			PlayerState::Learning(_,_,_) => Color::RGB(255, 127, 0),
-			PlayerState::BuildPlacing(_,_) => Color::RGB(255, 127,0),
-			PlayerState::MeleeAttacking(_, _) => Color::RGB(255, 127, 0),
-			PlayerState::RangeTargeting => Color::RGB(255, 127, 0),
-			PlayerState::RangeAttacking(_,_) => Color::RGB(255, 127, 0),
-			PlayerState::ButtonPressing(_,_) => Color::RGB(255, 127, 0),
-			PlayerState::BuildChoosing => Color::RGB(255, 127, 0),
-			PlayerState::Repairing(_,_) => Color::RGB(255, 127, 0),
-			PlayerState::Healing(_,_) => Color::RGB(255, 127, 0),
-		};
+		//body colour identifies the player; the progress bar shows what they are doing
+		let player_color = player.color();
 		canvas.set_draw_color(player_color);
 		canvas.fill_rect(player_rect).unwrap();
 		let mut render_progress = |cur, max| {

@@ -16,6 +16,8 @@ use game_context::{GameContext, GameObject};
 use crate::screens::start::StartScreenContext;
 
 static TICK_RATE: u32 = 30;
+/// Window size in pixels. The camera uses this to fit every player on screen.
+pub static WINDOW_SIZE: (u32, u32) = (1080, 720);
 
 fn main() {
 	let sdl_context = sdl2::init().expect("Unable to create sdl context");
@@ -25,7 +27,7 @@ fn main() {
 	let video_subsystem = sdl_context.video().expect("Unable to initialize sdl video context");
 	let mut my_sound_manager = SoundManager::new();
 	let controller_settings = ControllerSettings::new();
-	let window = video_subsystem.window("Button Game", 1080, 720)
+	let window = video_subsystem.window("Button Game", WINDOW_SIZE.0, WINDOW_SIZE.1)
 		.position_centered()
 		.build()
 		.expect("Failed to create window");
