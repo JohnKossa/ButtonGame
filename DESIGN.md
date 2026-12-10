@@ -153,6 +153,8 @@ Each player uses one device: a gamepad, or the keyboard (one keyboard player).
 | Secondary ability | L | B |
 | Start game (title screen) / join (setup) | Enter | Start |
 | Quit | Esc | — |
+| Toggle fullscreen | F11 | — |
+| Toggle fog of war (debug) | 0 | — |
 
 ## Joining
 

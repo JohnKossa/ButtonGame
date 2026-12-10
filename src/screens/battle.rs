@@ -20,7 +20,7 @@ use crate::screens::start::StartScreenContext;
 use crate::sound_manager::SoundManager;
 use crate::utils::collisions::line_to_line_intersect;
 use crate::utils::pathing::path_to;
-use crate::utils::render_utils::render_text;
+use crate::utils::render_utils::{render_text, ui_scale};
 use crate::utils::rng::Rng;
 use crate::utils::time_utils::format_ticks;
 use crate::tuning;
@@ -629,7 +629,15 @@ pub trait BattleRenderable{
 	fn render(&self, canvas: &mut WindowCanvas, background_texture: &Texture, ctx: &BattleContext);
 }
 
-pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ctx: &BattleContext){
+/// Zombies the team can see: those on a tile some living player can see. With fog of war
+/// off (debug), every zombie.
+pub fn visible_enemies<'a>(ctx: &'a BattleContext, visible_squares: &HashSet<GridCoord>, fog_of_war: bool) -> Vec<&'a Enemy>{
+	ctx.enemies.iter()
+		.filter(|enemy| !fog_of_war || visible_squares.contains(&enemy.pos.to_grid_coord()))
+		.collect()
+}
+
+pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ctx: &BattleContext, fog_of_war: bool){
 	let canvas_size = canvas.output_size().unwrap();
 	canvas.clear();
 	canvas.set_draw_color(Color::RGB(0,0,16));
@@ -640,7 +648,9 @@ pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ct
 	for wall in &ctx.walls{
 		wall.render(canvas, background_texture, ctx);
 	}
-	for visible_grid_square in ctx.get_visible_squares(){
+	let visible_squares = ctx.get_visible_squares();
+	let shade_size = (GridCoord::grid_size() as f32 * 0.6 * ctx.camera_state.scale) as u32;
+	for visible_grid_square in &visible_squares{
 		canvas.set_draw_color(Color::RGB(32, 32, 32));
 		canvas.fill_rect(
 			Rect::from_center(
@@ -649,8 +659,8 @@ pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ct
 					ctx.camera_state.scale,
 					canvas_size
 				),
-				(GridCoord::grid_size() as f32 * 0.6) as u32,
-				(GridCoord::grid_size() as f32 * 0.6) as u32
+				shade_size,
+				shade_size
 			)
 		).unwrap();
 	}
@@ -661,13 +671,13 @@ pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ct
 	for player in &ctx.players{
 		player.render(canvas, background_texture, ctx);
 	}
-	for enemy in &ctx.enemies{
+	for enemy in visible_enemies(ctx, &visible_squares, fog_of_war){
 		enemy.render(canvas, background_texture, ctx);
 	}
 	for player in &ctx.players{
 		Hud::from_player(player).render(canvas, background_texture, ctx);
 	}
-	render_button_status(canvas, ctx, canvas_size);
+	render_button_status(canvas, ctx, canvas_size, fog_of_war);
 	canvas.present();
 }
 /// A melee swing: every zombie whose body overlaps any of the swing's tiles, and isn't behind
@@ -706,13 +716,18 @@ fn wall_between(a: GameCoord, b: GameCoord, walls: &[WallSegment]) -> bool{
 
 /// Text along the bottom of the screen that every player can see: setup instructions and
 /// the last survival time, or the round timer and the button countdown.
-fn render_button_status(canvas: &mut WindowCanvas, ctx: &BattleContext, canvas_size: (u32, u32)){
+/// Also a "FOG OFF" warning in the corner while the fog of war debug toggle is off.
+fn render_button_status(canvas: &mut WindowCanvas, ctx: &BattleContext, canvas_size: (u32, u32), fog_of_war: bool){
 	let ttf_context = sdl2::ttf::init().unwrap();
-	//render_text stretches text to fit its box, so size boxes by character count
+	let ui = ui_scale(canvas_size);
+	let font_size = (48.0 * ui) as u16;
+	//render_text stretches text to fit its box, so size boxes by character count.
+	//Sizes are at the reference window height and scale with the window.
 	let mut centred_line = |text: &str, color: Color, line_height: u32, from_bottom: i32|{
+		let line_height = (line_height as f32 * ui) as u32;
 		let width = text.len() as u32 * line_height * 11 / 20;
-		let rect = Rect::new((canvas_size.0 as i32 - width as i32) / 2, canvas_size.1 as i32 - from_bottom, width, line_height);
-		render_text(canvas, &ttf_context, text, 48, color, rect);
+		let rect = Rect::new((canvas_size.0 as i32 - width as i32) / 2, canvas_size.1 as i32 - (from_bottom as f32 * ui) as i32, width, line_height);
+		render_text(canvas, &ttf_context, text, font_size, color, rect);
 	};
 	match ctx.button.state{
 		ButtonState::NeverPressed => {
@@ -728,6 +743,11 @@ fn render_button_status(canvas: &mut WindowCanvas, ctx: &BattleContext, canvas_s
 			let seconds_left = (ticks_left + TICK_RATE - 1) / TICK_RATE;
 			centred_line(&format!("PRESS THE BUTTON! {}", seconds_left), Color::RED, 48, 80);
 		},
+	}
+	if !fog_of_war{
+		let (w, h) = ((120.0 * ui) as u32, (30.0 * ui) as u32);
+		let rect = Rect::new(canvas_size.0 as i32 - w as i32 - (10.0 * ui) as i32, canvas_size.1 as i32 - h as i32 - (10.0 * ui) as i32, w, h);
+		render_text(canvas, &ttf_context, "FOG OFF", font_size, Color::MAGENTA, rect);
 	}
 }
 
@@ -1127,6 +1147,7 @@ mod join_tests {
 		let mut game = GameObject{
 			phase: GameContext::Battle(BattleContext::new(PAD_A)),
 			player: Some(Player{device: PAD_A}),
+			fog_of_war: true,
 		};
 		//skip the Starting state, which starts the music
 		if let GameContext::Battle(battle) = &mut game.phase{
@@ -1169,7 +1190,7 @@ mod round_tests {
 		battle.state = BattleState::Live;
 		battle.rng = Rng::new(99);
 		battle.players[0].ability_primary = ButtonPress;
-		let game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}) };
+		let game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), fog_of_war: true };
 		(game, InputManager::new(), SoundManager::new())
 	}
 
@@ -1303,7 +1324,7 @@ mod zombie_tests {
 	fn no_zombies_spawn_during_setup(){
 		let mut battle = BattleContext::new(DeviceId::Keyboard);
 		battle.state = BattleState::Live;
-		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}) };
+		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), fog_of_war: true };
 		let input = InputManager::new();
 		let mut sound = SoundManager::new();
 		for _ in 0..TICK_RATE * 20{
@@ -1392,7 +1413,7 @@ mod zombie_tests {
 		assert!(!battle.players[0].is_alive());
 		assert!(battle.get_visible_squares().is_empty(), "dead players don't see");
 
-		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}) };
+		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), fog_of_war: true };
 		let input = InputManager::new();
 		let mut sound = SoundManager::new();
 		for _ in 0..tuning::seconds(tuning::RESPAWN_SECONDS){
@@ -1462,7 +1483,7 @@ mod zombie_tests {
 		battle.players[0].game_coord = player_pos;
 		battle.enemies.push(Enemy::new(GridCoord{x: 14, y: 0}.center()));
 		let start_distance = battle.enemies[0].pos.pythagorean_distance_to(&player_pos);
-		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}) };
+		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), fog_of_war: true };
 		let input = InputManager::new();
 		let mut sound = SoundManager::new();
 		for _ in 0..20{
@@ -1537,7 +1558,7 @@ mod melee_tests {
 		battle.spawn_cooldown = 100_000;
 		battle.players[0].game_coord = GridCoord{x: 10, y: 0}.center();
 		battle.players[0].ability_primary = MeleeAttack;
-		let game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}) };
+		let game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), fog_of_war: true };
 		(game, InputManager::new(), SoundManager::new())
 	}
 
@@ -1665,5 +1686,35 @@ mod melee_tests {
 		battle(&mut game).enemies.push(zombie);
 		swing(&mut game, &mut input, &mut sound);
 		assert_eq!(healths(&mut game), vec![100]);
+	}
+}
+
+#[cfg(test)]
+mod fog_tests {
+	use super::*;
+
+	#[test]
+	fn only_zombies_on_visible_tiles_are_drawn_unless_fog_is_off(){
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		//player 0 spawns at (0, -1) facing east
+		battle.enemies.push(Enemy::new(GridCoord{x: 2, y: -1}.center())); //in the sight cone
+		battle.enemies.push(Enemy::new(GridCoord{x: -6, y: -1}.center())); //behind, out of sight
+		let visible = battle.get_visible_squares();
+		assert!(visible.contains(&GridCoord{x: 2, y: -1}));
+		assert!(!visible.contains(&GridCoord{x: -6, y: -1}));
+
+		let drawn = visible_enemies(&battle, &visible, true);
+		assert_eq!(drawn.len(), 1);
+		assert_eq!(drawn[0].pos, GridCoord{x: 2, y: -1}.center());
+		assert_eq!(visible_enemies(&battle, &visible, false).len(), 2, "fog off draws everything");
+	}
+
+	#[test]
+	fn nothing_is_visible_while_everyone_is_dead(){
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.enemies.push(Enemy::new(GridCoord{x: 2, y: -1}.center()));
+		battle.players[0].state = PlayerState::Dead(100);
+		let visible = battle.get_visible_squares();
+		assert!(visible_enemies(&battle, &visible, true).is_empty());
 	}
 }

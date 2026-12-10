@@ -9,6 +9,8 @@ use crate::sound_manager::SoundManager;
 pub struct GameObject{
 	pub phase: GameContext,
 	pub player: Option<Player>,
+	/// Debug: when false, every zombie is drawn even if no player can see it (toggle with '0')
+	pub fog_of_war: bool,
 }
 
 impl GameObject{
@@ -23,9 +25,16 @@ impl GameObject{
 		}
 	}
 
+	/// Tell the current screen the window's size in pixels
+	pub fn set_viewport(&mut self, viewport: (u32, u32)){
+		if let Battle(battle) = &mut self.phase{
+			battle.camera_state.set_viewport(viewport);
+		}
+	}
+
 	pub fn render(&self, canvas: &mut WindowCanvas, background_texture: &Texture){
 		match &self.phase{
-			Battle(battle) => render_battle(canvas, background_texture, &battle),
+			Battle(battle) => render_battle(canvas, background_texture, &battle, self.fog_of_war),
 			StartScreen(ctx) => render_start_screen(canvas, background_texture, &ctx),
 		}
 	}

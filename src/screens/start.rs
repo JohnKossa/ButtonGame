@@ -5,7 +5,7 @@ use crate::game_context::{GameContext, GameObject, Player};
 use crate::input::InputManager;
 use crate::screens::battle::BattleContext;
 use crate::sound_manager::SoundManager;
-use crate::utils::render_utils::render_text;
+use crate::utils::render_utils::{render_text, ui_scale};
 
 #[derive(Clone, Copy)]
 pub enum StartScreenState{
@@ -61,14 +61,19 @@ pub fn render_start_screen(canvas: &mut WindowCanvas, background_texture: &Textu
 	canvas.copy(background_texture, None, None).expect("Couldn't draw background texture.");
 
 	let ttf_context = sdl2::ttf::init().unwrap();
+	//layout is in pixels at the reference window height, scaled to the actual window
+	let ui = ui_scale((width, height));
+	let px = |v: i32| (v as f32 * ui) as i32;
+	let size = |v: u32| (v as f32 * ui) as u32;
+	let font = |v: u16| (v as f32 * ui) as u16;
 
 	render_text(
 		canvas,
 		&ttf_context,
 		"Button Game",
-		128,
+		font(128),
 		Color::YELLOW,
-		Rect::new(50, 100, (width as f32 *0.8) as u32, (height as f32 *0.25) as u32)
+		Rect::new(px(50), px(100), (width as f32 *0.8) as u32, (height as f32 *0.25) as u32)
 	);
 
 	// Render the text into a surface.
@@ -76,18 +81,18 @@ pub fn render_start_screen(canvas: &mut WindowCanvas, background_texture: &Textu
 		canvas,
 		&ttf_context,
 		"Survival",
-		64,
+		font(64),
 		Color::YELLOW,
-		Rect::new(50, 250, 400, 100)
+		Rect::new(px(50), px(250), size(400), size(100))
 	);
 
 	render_text(
 		canvas,
 		&ttf_context,
 		"Press Start",
-		64,
+		font(64),
 		Color::WHITE,
-		Rect::new(((width / 2)-100) as i32, ((height/2)+50) as i32, 200, 100)
+		Rect::new((width / 2) as i32 - px(100), (height / 2) as i32 + px(50), size(200), size(100))
 	);
 
 	match context.state{

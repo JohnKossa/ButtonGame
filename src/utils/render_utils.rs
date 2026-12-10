@@ -25,3 +25,11 @@ pub fn render_text(canvas: &mut sdl2::render::WindowCanvas, ttf_context: &Sdl2Tt
 	let texture = texture_creator.create_texture_from_surface(&surface).unwrap();
 	canvas.copy(&texture, None, Some(target)).expect("Couldn't write start screen text.");
 }
+/// The window height the game's layout was designed at. Everything scales relative to it,
+/// so a bigger window shows the same view, just larger.
+pub const REFERENCE_HEIGHT: f32 = 720.0;
+
+/// How much to scale on-screen sizes (HUD, text, world zoom) for a window of this size
+pub fn ui_scale(canvas_size: (u32, u32)) -> f32{
+	canvas_size.1.max(1) as f32 / REFERENCE_HEIGHT
+}
