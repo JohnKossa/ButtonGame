@@ -63,7 +63,7 @@ A top-down, grid-based co-op survival game. A team defends a button in the centr
 | Ranged | Active | Vision | Long-range single-target shot at a visible enemy. |
 | Vision | Passive | Ranged | Extends sight range and near sight. |
 | Build | Active | Repair | Place walls and upgrade their durability. |
-| Repair | Active | Build | Repair walls; add windows and doors. |
+| Repair | Active | Build | Repair walls; add windows and doors, and toggle between them. |
 | Heal | Active | — | Heals players touching the tile in front of you. |
 
 Unless stated otherwise, active abilities that use a progress bar require standing still and facing the same way until it fills. Moving or turning cancels the action, with no partial progress.
@@ -116,13 +116,14 @@ Designed as the support ability for a dedicated builder: maintain the base and a
 
 | Target | Result |
 |---|---|
-| Damaged wall, window or door | Restores its health, up to its tier's max. |
+| Damaged wall, window or door | Restores some health (see tuning), up to its tier's max. Damage is always repaired before any conversion. |
 | Full-health wall | Installs a **window**: lets sight and arrows through. |
 | Full-health window | Converts it to a **door**: blocks sight again; players can walk through, zombies can't. |
+| Full-health door | Converts it back to a **window**. |
 
-Windows and doors keep the segment's tier and health.
+Windows and doors keep the segment's tier and health. Windows and doors can be toggled back and forth, but nothing ever turns back into a plain wall.
 
-Uses a progress bar, like Build.
+Uses a progress bar, like Build, on the edge the player is facing. It won't start on an empty edge.
 
 Doors let a team seal in the button without walling themselves out of it. Since zombies can't path through doors, a fully sealed base still makes zombies attack walls.
 
@@ -208,7 +209,8 @@ Numbers the design or code already commits to. Everything marked *TBD* needs a v
 | Ray range (normal / Vision) | 5 / 10 tiles (Vision value under review) |
 | Tile size | 20 world units |
 | Build bar | 1.5 s (placeholder) |
-| Repair / Heal bar lengths | *TBD* |
+| Repair bar | 1.5 s, restoring 50 health (placeholder) |
+| Heal bar length | *TBD* |
 | Wall max health by tier (1 / 2 / 3) | 100 / 200 / 300 (placeholder) |
 | Ranged range | *TBD* (longer than 10 tiles?) |
 | Zombie spawn ring radius | furthest wall + 8 tiles |

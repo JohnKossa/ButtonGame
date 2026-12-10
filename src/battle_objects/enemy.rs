@@ -87,4 +87,6 @@ pub enum EnemyBehavior{
 	WalkToButton(u32, u32, Vec<GridCoord>), //path to the button
 	TargetPlayer(u32, u32, Vec<GridCoord>), //path to the nearest player
 	AttackWalls(u32, u32, Vec<GridCoord>),
+	/// Couldn't reach a player, the button or any wall: wait this many ticks, then re-plan
+	Waiting(u32),
 }

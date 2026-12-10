@@ -234,8 +234,8 @@ impl BattleRenderable for BattlePlayerContext{
 		let player_color = player.color();
 		canvas.set_draw_color(player_color);
 		canvas.fill_rect(player_rect).unwrap();
-		//while building, outline the edge the wall will go on
-		if let PlayerState::BuildPlacing(_, _) = player.state{
+		//while building or repairing, outline the edge being worked on
+		if matches!(player.state, PlayerState::BuildPlacing(_, _) | PlayerState::Repairing(_, _)){
 			let (start, end) = player.build_target();
 			let rect = edge_rect(
 				start.to_display_coord(camera.pos, camera.scale, canvas_size),

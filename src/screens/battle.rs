@@ -441,78 +441,23 @@ impl BattleContext{
 				for enemy in &mut battle_context.enemies{
 					match &enemy.behavior{
 						EnemyBehavior::Idle => {
-							//if player is within 5 squares of enemy, switch to attacking
-							//target the nearest player
-							let enemy_square = enemy.pos.to_grid_coord();
-							let Some(player_square) = player_squares.iter().copied().min_by(|a, b| {
-								a.pythagorean_distance_to(&enemy_square).partial_cmp(&b.pythagorean_distance_to(&enemy_square)).unwrap()
-							}) else { continue; };
-							let player_distance = player_square.pythagorean_distance_to(&enemy_square);
-							let walls = &battle_context.walls;
-							let enemy_coords =  all_enemies.iter().map(|enemy| enemy.pos.to_grid_coord()).collect::<Vec<GridCoord>>();
-							if player_distance <= 7.0{
-								if let Some(path_to_player) = path_to(enemy_square, player_square, walls, &enemy_coords){
-									enemy.behavior = EnemyBehavior::TargetPlayer(0, 150, path_to_player);
-								}
-							}else{
-								if let Some(path_to_button) = path_to(enemy_square, battle_context.button.pos, walls, &enemy_coords) {
-									enemy.behavior = EnemyBehavior::WalkToButton(0, 150, path_to_button);
-								}else{
-									//find closest wall to enemy
-									let closest_wall = walls.iter().min_by(|wall1, wall2| {
-										let wall1_distance = wall1.endpoints.0.pythagorean_distance_to(&enemy.pos) + wall1.endpoints.1.pythagorean_distance_to(&enemy.pos);
-										let wall2_distance = wall2.endpoints.0.pythagorean_distance_to(&enemy.pos) + wall2.endpoints.1.pythagorean_distance_to(&enemy.pos);
-										wall1_distance.partial_cmp(&wall2_distance).unwrap()
-									});
-									if let Some(wall) = closest_wall{
-										//there should be 2 squares bordering the wall, find the one that's closest to the enemy
-										//get the midpoint between the 2 game coords
-										//get the slope between the 2 game coords
-										//add and subtract half the grid width along the reciprocal of the slope to the midpoint
-										//pick the one that's closest to the enemy
-										let midpoint = GameCoord{x: (wall.endpoints.0.x + wall.endpoints.1.x)/2, y: (wall.endpoints.0.y + wall.endpoints.1.y)/2};
-										let (dx, dy) = (wall.endpoints.1.x - wall.endpoints.0.x, wall.endpoints.1.y - wall.endpoints.0.y);
-										let width = GridCoord::grid_size();
-										let target_points = match (dx,dy){
-											(0,_) => (GameCoord{x: midpoint.x - width/2 , y: midpoint.y}, GameCoord{x: midpoint.x + width/2, y: midpoint.y}),
-											(_,0) => (GameCoord{x: midpoint.x, y: midpoint.y - width/2}, GameCoord{x: midpoint.x, y: midpoint.y + width/2}),
-											(_,_) => {unreachable!("Diagonal walls should not exist")}
-										};
-										let target_grid_square = vec![target_points.0, target_points.1]
-												.iter()
-												.min_by(|point1, point2| {
-													let distance1 = point1.pythagorean_distance_to(&enemy.pos);
-													let distance2 = point2.pythagorean_distance_to(&enemy.pos);
-													distance1.partial_cmp(&distance2).unwrap()
-												}).unwrap_or(&target_points.0).to_grid_coord();
-										//println!("Target grid square: {:?}", target_grid_square);
-
-										let path_to_wall = path_to(enemy_square,target_grid_square, walls, &enemy_coords);
-										if let Some(path) = path_to_wall {
-											println!("We're attacking a wall");
-											enemy.behavior = EnemyBehavior::AttackWalls(0, 150, path)
-										}else{
-											println!("No path to wall");
-												enemy.behavior = EnemyBehavior::Idle;
-										}
-									} else{
-										println!("No closest wall");
-										enemy.behavior = EnemyBehavior::Idle;
-									}
-								}
-							}
+							let enemy_coords = all_enemies.iter().map(|enemy| enemy.pos.to_grid_coord()).collect::<Vec<GridCoord>>();
+							let plan = plan_zombie(enemy.pos, &player_squares, battle_context.button.pos, &battle_context.walls, &enemy_coords);
+							//nowhere to go right now: wait a moment rather than re-planning every tick
+							enemy.behavior = plan.unwrap_or(EnemyBehavior::Waiting(tuning::seconds(tuning::ZOMBIE_REPLAN_SECONDS)));
+						},
+						EnemyBehavior::Waiting(0) => {
+							enemy.behavior = EnemyBehavior::Idle;
+						},
+						EnemyBehavior::Waiting(ticks_left) => {
+							enemy.behavior = EnemyBehavior::Waiting(ticks_left - 1);
 						},
 						EnemyBehavior::WalkToButton(curr, max, _) if curr >= max => {
-							println!("Walk to button time limit reached");
 							enemy.behavior = EnemyBehavior::Idle;
 						},
 						EnemyBehavior::WalkToButton(curr, max, path)  if curr < max => {
-							//println!("Walking to button square {} of {}", curr, max);
-							if *curr == 0{
-								println!("Started targeting button");
-							}
 							if let Some(next_square) = path.first(){
-								if enemy.pos.to_grid_coord() == *next_square {
+								if reached_waypoint(enemy.pos, path) {
 									enemy.behavior = EnemyBehavior::WalkToButton(curr + 1, *max, path[1..].to_vec());
 								}else{
 									//move towards the next square
@@ -529,16 +474,11 @@ impl BattleContext{
 							}
 						},
 						EnemyBehavior::TargetPlayer(curr, max, _) if curr >= max => {
-							println!("Target player time limit reached");
 							enemy.behavior = EnemyBehavior::Idle;
 						},
 						EnemyBehavior::TargetPlayer(curr, max, path) if curr < max => {
-							//println!("Walking to target player {} of {}", curr, max);
-							if *curr == 0{
-								println!("Started targeting player");
-							}
 							if let Some(next_square) = path.first(){
-								if enemy.pos.to_grid_coord() == *next_square {
+								if reached_waypoint(enemy.pos, path) {
 									enemy.behavior = EnemyBehavior::TargetPlayer(curr + 1, *max, path[1..].to_vec());
 								}else{
 									//move towards the next square
@@ -555,16 +495,11 @@ impl BattleContext{
 							}
 						},
 						EnemyBehavior::AttackWalls(curr, max, _) if curr >= max => {
-							println!("Attack walls time limit reached");
 							enemy.behavior = EnemyBehavior::Idle;
 						},
 						EnemyBehavior::AttackWalls(curr, max, path) if curr < max => {
-							//println!("Attacking walls {} of {}", curr, max);
-							if *curr == 0{
-								println!("Started targeting walls");
-							}
 							if let Some(next_square) = path.first(){
-								if enemy.pos.to_grid_coord() == *next_square {
+								if reached_waypoint(enemy.pos, path) {
 									enemy.behavior = EnemyBehavior::AttackWalls(curr + 1, *max, path[1..].to_vec());
 								}else{
 									//move towards the next square
@@ -703,6 +638,81 @@ fn zombie_overlaps_tile(enemy: &Enemy, tile: GridCoord) -> bool{
 	let centre = tile.center();
 	let reach = GridCoord::grid_size() / 2 + Enemy::width() as i32 / 2;
 	(enemy.pos.x - centre.x).abs() < reach && (enemy.pos.y - centre.y).abs() < reach
+}
+
+/// What an idle zombie does next, in order of preference:
+/// 1. chase the nearest living player, if one is within detection range and reachable
+/// 2. walk to the button, if reachable
+/// 3. go and chew on one of the nearest walls it can reach (blocked in, or the base is sealed)
+/// Returns None if none of those can be reached right now.
+fn plan_zombie(zombie_pos: GameCoord, player_squares: &[GridCoord], button: GridCoord, walls: &Vec<WallSegment>, blocked: &Vec<GridCoord>) -> Option<EnemyBehavior>{
+	let zombie_square = zombie_pos.to_grid_coord();
+	let nearest_player = player_squares.iter().copied().min_by(|a, b| {
+		a.pythagorean_distance_to(&zombie_square).partial_cmp(&b.pythagorean_distance_to(&zombie_square)).unwrap()
+	});
+	if let Some(player_square) = nearest_player{
+		if player_square.pythagorean_distance_to(&zombie_square) <= tuning::ZOMBIE_DETECTION_TILES{
+			if let Some(path) = path_to(zombie_square, player_square, walls, blocked){
+				return Some(EnemyBehavior::TargetPlayer(0, 150, path));
+			}
+		}
+	}
+	if let Some(path) = path_to(zombie_square, button, walls, blocked){
+		return Some(EnemyBehavior::WalkToButton(0, 150, path));
+	}
+	let mut nearest_walls: Vec<&WallSegment> = walls.iter().filter(|wall| wall.variant.blocks_zombies()).collect();
+	nearest_walls.sort_by(|a, b| {
+		wall_midpoint(a).pythagorean_distance_to(&zombie_pos).partial_cmp(&wall_midpoint(b).pythagorean_distance_to(&zombie_pos)).unwrap()
+	});
+	for wall in nearest_walls.into_iter().take(tuning::ZOMBIE_WALL_CANDIDATES){
+		if let Some(path) = path_to(zombie_square, near_side_tile(wall, zombie_pos), walls, blocked){
+			return Some(EnemyBehavior::AttackWalls(0, 150, to_tile_centre(path, zombie_square)));
+		}
+	}
+	None
+}
+
+/// An empty path means "already on the target tile". Make it "walk to the centre of the tile
+/// you're on" instead, so a zombie that re-plans mid-chew doesn't chew from the tile's edge.
+fn to_tile_centre(path: Vec<GridCoord>, zombie_square: GridCoord) -> Vec<GridCoord>{
+	if path.is_empty(){
+		vec![zombie_square]
+	}else{
+		path
+	}
+}
+
+/// Has a zombie reached the next tile of its path? Along the way, entering the tile is enough,
+/// so zombies keep moving smoothly. The last tile has to be reached at its centre: that's where
+/// a zombie stands to chew a wall, and stopping at the tile's edge would leave it out of reach.
+fn reached_waypoint(pos: GameCoord, path: &[GridCoord]) -> bool{
+	match path{
+		[] => true,
+		[last] => pos.pythagorean_distance_to(&last.center()) <= 1.0,
+		[next, ..] => pos.to_grid_coord() == *next,
+	}
+}
+
+fn wall_midpoint(wall: &WallSegment) -> GameCoord{
+	GameCoord{x: (wall.endpoints.0.x + wall.endpoints.1.x) / 2, y: (wall.endpoints.0.y + wall.endpoints.1.y) / 2}
+}
+
+/// Of the two tiles a wall separates, the one nearer the given point: where a zombie stands to chew it
+fn near_side_tile(wall: &WallSegment, from: GameCoord) -> GridCoord{
+	let midpoint = wall_midpoint(wall);
+	let half = GridCoord::grid_size() / 2;
+	let (side_a, side_b) = if wall.endpoints.0.x == wall.endpoints.1.x{
+		//vertical wall: tiles to the left and right
+		(GameCoord{x: midpoint.x - half, y: midpoint.y}, GameCoord{x: midpoint.x + half, y: midpoint.y})
+	}else{
+		//horizontal wall: tiles above and below
+		(GameCoord{x: midpoint.x, y: midpoint.y - half}, GameCoord{x: midpoint.x, y: midpoint.y + half})
+	};
+	if side_a.pythagorean_distance_to(&from) <= side_b.pythagorean_distance_to(&from){
+		side_a.to_grid_coord()
+	}else{
+		side_b.to_grid_coord()
+	}
 }
 
 /// True if a wall that blocks zombies lies on the straight line between two points.
@@ -926,8 +936,7 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 		},
 		(PlayerState::BuildPlacing(curr, max), None, primary, secondary) => {
 			//keep holding the same action button that has Build in its slot
-			let still_holding = (*primary && !*secondary && matches!(battle_player.ability_primary, Build))
-				|| (*secondary && !*primary && matches!(battle_player.ability_secondary, Build));
+			let still_holding = holding_slot_with(battle_player, *primary, *secondary, |ability| matches!(ability, Build));
 			if !still_holding{
 				battle_player.state = PlayerState::Standing;
 			}else if curr + 1 >= *max{
@@ -953,9 +962,19 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 			battle_player.state = PlayerState::Standing;
 			//TODO implement
 		},
-		(PlayerState::Repairing(_,_), _, _, _) =>{
+		(PlayerState::Repairing(_, _), Some(_), _, _) => {
+			//moving or turning cancels the repair with no partial progress
 			battle_player.state = PlayerState::Standing;
-			//TODO implement
+		},
+		(PlayerState::Repairing(curr, max), None, primary, secondary) => {
+			if !holding_slot_with(battle_player, *primary, *secondary, |ability| matches!(ability, Repair)){
+				battle_player.state = PlayerState::Standing;
+			}else if curr + 1 >= *max{
+				repair_at(walls, battle_player.build_target());
+				battle_player.state = PlayerState::Standing;
+			}else{
+				battle_player.state = PlayerState::Repairing(curr + 1, *max);
+			}
 		},
 		(PlayerState::ButtonPressing(_, _), Some(_), _, _) =>{
 			//moving cancels the press with no partial progress
@@ -963,8 +982,7 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 		},
 		(PlayerState::ButtonPressing(curr, max), None, primary, secondary) =>{
 			//keep holding the same action button that has Press in its slot
-			let still_holding = (*primary && !*secondary && matches!(battle_player.ability_primary, ButtonPress))
-				|| (*secondary && !*primary && matches!(battle_player.ability_secondary, ButtonPress));
+			let still_holding = holding_slot_with(battle_player, *primary, *secondary, |ability| matches!(ability, ButtonPress));
 			if !still_holding{
 				battle_player.state = PlayerState::Standing;
 			}else if curr + 1 >= *max{
@@ -1001,7 +1019,7 @@ enum PlayerEvent{
 
 /// The state a player enters when using an ability (not learning one).
 /// During setup only Press works, and Press only works next to the button.
-/// Build won't start on an edge whose wall is already at the top tier.
+/// Build won't start on an edge whose wall is already at the top tier, and Repair won't start on an empty edge.
 fn activation_state(ability: Ability, battle_player: &BattlePlayerContext, button_pos: GridCoord, in_setup: bool, walls: &[WallSegment]) -> PlayerState{
 	if in_setup && !matches!(ability, ButtonPress){
 		return PlayerState::Standing;
@@ -1015,7 +1033,8 @@ fn activation_state(ability: Ability, battle_player: &BattlePlayerContext, butto
 		//progress bars start at 1: the tick the button is pressed counts, so a bar takes exactly its duration
 		Build if can_build(walls, battle_player.build_target()) => PlayerState::BuildPlacing(1, tuning::seconds(tuning::BUILD_SECONDS)),
 		Build => PlayerState::Standing,
-		Repair => PlayerState::Repairing(0, 25),
+		Repair if can_repair(walls, battle_player.build_target()) => PlayerState::Repairing(1, tuning::seconds(tuning::REPAIR_SECONDS)),
+		Repair => PlayerState::Standing,
 		ButtonPress if is_next_to_button(battle_player, button_pos) => PlayerState::ButtonPressing(1, tuning::seconds(tuning::PRESS_SECONDS)),
 		ButtonPress => PlayerState::Standing,
 		Heal => PlayerState::Healing(0, 25)
@@ -1032,6 +1051,25 @@ fn build_at(walls: &mut Vec<WallSegment>, edge: (GameCoord, GameCoord)){
 	match walls.iter_mut().find(|wall| wall.is_on_edge(edge)){
 		Some(wall) => { wall.upgrade(); },
 		None => walls.push(WallSegment::new(edge)),
+	}
+}
+
+/// True while the player holds exactly one action button, and that button's slot has an
+/// ability matching `is_ability`. Used to keep hold-to-fill bars (Press, Build, Repair) going.
+fn holding_slot_with(battle_player: &BattlePlayerContext, primary: bool, secondary: bool, is_ability: impl Fn(Ability) -> bool) -> bool{
+	(primary && !secondary && is_ability(battle_player.ability_primary))
+		|| (secondary && !primary && is_ability(battle_player.ability_secondary))
+}
+
+/// Repair can start only if there's a wall, window or door on the target edge
+fn can_repair(walls: &[WallSegment], edge: (GameCoord, GameCoord)) -> bool{
+	walls.iter().any(|wall| wall.is_on_edge(edge))
+}
+
+/// Finish a repair on whatever is on this edge (see WallSegment::repair)
+fn repair_at(walls: &mut Vec<WallSegment>, edge: (GameCoord, GameCoord)){
+	if let Some(wall) = walls.iter_mut().find(|wall| wall.is_on_edge(edge)){
+		wall.repair();
 	}
 }
 
@@ -1400,6 +1438,10 @@ mod zombie_tests {
 		battle.zombie_attacks(false);
 		assert!(!battle.players[0].is_alive());
 		assert!(battle.get_visible_squares().is_empty(), "dead players don't see");
+		//keep zombies away from the spawn tile: with nobody alive they'd head for the button,
+		//right next to it, and hit the player the moment they respawn
+		battle.enemies[0].behavior = EnemyBehavior::Waiting(1_000_000);
+		battle.spawn_cooldown = 1_000_000;
 
 		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), debug: DebugSettings::default() };
 		let input = InputManager::new();
@@ -1969,5 +2011,252 @@ mod button_freeze_tests {
 			BattleContext::handle_tick(&mut game, &input, &mut sound);
 		}
 		assert!(matches!(button_state(&game), ButtonState::Inactive{..}));
+	}
+}
+
+#[cfg(test)]
+mod repair_tests {
+	use super::*;
+	use crate::battle_objects::buildables::WallVariant;
+	use crate::game_context::Player;
+
+	/// A round in progress: keyboard player on tile (10, 0) facing east, Repair in primary,
+	/// with a tier 1 wall on the east edge of that tile
+	fn new_game() -> (GameObject, InputManager, SoundManager){
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.state = BattleState::Live;
+		battle.button.state = ButtonState::Inactive{ticks_left: 100_000};
+		battle.spawn_cooldown = 100_000;
+		battle.players[0].game_coord = GridCoord{x: 10, y: 0}.center();
+		battle.players[0].ability_primary = Repair;
+		battle.walls.push(WallSegment::new(east_edge()));
+		let game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), debug: DebugSettings::default() };
+		(game, InputManager::new(), SoundManager::new())
+	}
+
+	fn east_edge() -> (GameCoord, GameCoord){
+		let tile = GridCoord{x: 10, y: 0};
+		(tile.top_right(), tile.bottom_right())
+	}
+
+	fn battle(game: &mut GameObject) -> &mut BattleContext{
+		let GameContext::Battle(battle) = &mut game.phase else { panic!("not in battle") };
+		battle
+	}
+
+	fn tick(game: &mut GameObject, input: &InputManager, sound: &mut SoundManager, times: u32){
+		for _ in 0..times{
+			BattleContext::handle_tick(game, input, sound);
+		}
+	}
+
+	fn repair_ticks() -> u32{
+		tuning::seconds(tuning::REPAIR_SECONDS)
+	}
+
+	/// Hold the repair button for a full bar, then let go
+	fn repair_once(game: &mut GameObject, input: &mut InputManager, sound: &mut SoundManager){
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(game, input, sound, repair_ticks());
+		input.input_for_test(DeviceId::Keyboard).btn_down = false;
+		tick(game, input, sound, 1);
+	}
+
+	fn wall(game: &mut GameObject) -> WallSegment{
+		battle(game).walls[0]
+	}
+
+	#[test]
+	fn repair_restores_health_in_chunks_before_converting(){
+		let (mut game, mut input, mut sound) = new_game();
+		battle(&mut game).walls[0].health.0 = 20;
+		repair_once(&mut game, &mut input, &mut sound);
+		assert_eq!(wall(&mut game).health, (70, 100));
+		repair_once(&mut game, &mut input, &mut sound);
+		assert_eq!(wall(&mut game).health, (100, 100), "capped at the tier's max");
+		assert_eq!(wall(&mut game).variant, WallVariant::Wall, "repairing doesn't also convert");
+	}
+
+	#[test]
+	fn full_health_cycle_is_wall_window_door_window_and_never_back_to_wall(){
+		let (mut game, mut input, mut sound) = new_game();
+		let mut seen = vec![wall(&mut game).variant];
+		for _ in 0..5{
+			repair_once(&mut game, &mut input, &mut sound);
+			seen.push(wall(&mut game).variant);
+		}
+		use WallVariant::*;
+		assert_eq!(seen, vec![Wall, Window, Door, Window, Door, Window]);
+	}
+
+	#[test]
+	fn conversion_keeps_tier_and_health(){
+		let mut segment = WallSegment::new(east_edge());
+		segment.upgrade();
+		segment.upgrade();
+		let before = (segment.tier, segment.health);
+		segment.repair();
+		segment.repair();
+		assert_eq!(segment.variant, WallVariant::Door);
+		assert_eq!((segment.tier, segment.health), before);
+	}
+
+	#[test]
+	fn damaged_window_is_repaired_not_turned_into_a_door(){
+		let mut segment = WallSegment::new(east_edge());
+		segment.variant = WallVariant::Window;
+		segment.health.0 = 90;
+		segment.repair();
+		assert_eq!((segment.variant, segment.health), (WallVariant::Window, (100, 100)));
+	}
+
+	#[test]
+	fn repair_on_an_empty_edge_does_not_start(){
+		let (mut game, mut input, mut sound) = new_game();
+		battle(&mut game).walls.clear();
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, 1);
+		assert!(matches!(battle(&mut game).players[0].state, PlayerState::Standing));
+		tick(&mut game, &input, &mut sound, repair_ticks() * 2);
+		assert!(battle(&mut game).walls.is_empty(), "repair never places walls");
+	}
+
+	#[test]
+	fn moving_mid_repair_cancels_with_no_progress(){
+		let (mut game, mut input, mut sound) = new_game();
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, repair_ticks() - 2);
+		input.input_for_test(DeviceId::Keyboard).dpad_down = true;
+		tick(&mut game, &input, &mut sound, 1);
+		input.input_for_test(DeviceId::Keyboard).dpad_down = false;
+		input.input_for_test(DeviceId::Keyboard).btn_down = false;
+		tick(&mut game, &input, &mut sound, 3);
+		assert_eq!(battle(&mut game).walls[0].variant, WallVariant::Wall);
+	}
+
+	#[test]
+	fn the_bar_takes_exactly_the_repair_time(){
+		let (mut game, mut input, mut sound) = new_game();
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, repair_ticks() - 1);
+		assert_eq!(wall(&mut game).variant, WallVariant::Wall);
+		tick(&mut game, &input, &mut sound, 1);
+		assert_eq!(wall(&mut game).variant, WallVariant::Window);
+	}
+}
+
+#[cfg(test)]
+mod zombie_ai_tests {
+	use super::*;
+	use crate::game_context::Player;
+
+	/// Wall in the 3x3 tiles around the button (player 0 spawns inside), with unbreakable walls
+	fn walled_in_battle() -> BattleContext{
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.state = BattleState::Live;
+		battle.button.state = ButtonState::Inactive{ticks_left: 100_000};
+		battle.spawn_cooldown = 100_000;
+		for x in -1..=1{
+			battle.walls.push(WallSegment::new((GridCoord{x, y: -1}.top_left(), GridCoord{x, y: -1}.top_right())));
+			battle.walls.push(WallSegment::new((GridCoord{x, y: 1}.bottom_left(), GridCoord{x, y: 1}.bottom_right())));
+		}
+		for y in -1..=1{
+			battle.walls.push(WallSegment::new((GridCoord{x: -1, y}.top_left(), GridCoord{x: -1, y}.bottom_left())));
+			battle.walls.push(WallSegment::new((GridCoord{x: 1, y}.top_right(), GridCoord{x: 1, y}.bottom_right())));
+		}
+		for wall in battle.walls.iter_mut(){
+			wall.health = (1_000_000, 1_000_000);
+		}
+		battle
+	}
+
+	fn run(battle: BattleContext, seconds: u32) -> BattleContext{
+		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), debug: DebugSettings{ god_mode: true, ..DebugSettings::default() } };
+		let input = InputManager::new();
+		let mut sound = SoundManager::new();
+		for _ in 0..TICK_RATE * seconds{
+			BattleContext::handle_tick(&mut game, &input, &mut sound);
+		}
+		let GameContext::Battle(battle) = game.phase else { panic!() };
+		battle
+	}
+
+	fn chewing(enemy: &Enemy) -> bool{
+		matches!(&enemy.behavior, EnemyBehavior::AttackWalls(_, _, path) if path.is_empty())
+	}
+
+	#[test]
+	fn zombies_near_a_walled_in_player_chew_the_walls_instead_of_standing_idle(){
+		let mut battle = walled_in_battle();
+		//well within detection range of the player, who they can't reach
+		for (x, y) in [(4, 0), (-4, 0), (0, 4), (0, -4), (3, 3), (-3, -3)]{
+			battle.enemies.push(Enemy::new(GridCoord{x, y}.center()));
+		}
+		let battle = run(battle, 20);
+		let chewers = battle.enemies.iter().filter(|enemy| chewing(enemy)).count();
+		assert_eq!(chewers, 6, "every zombie should end up chewing a wall");
+	}
+
+	#[test]
+	fn zombies_join_a_spot_another_zombie_is_already_chewing(){
+		let battle = walled_in_battle();
+		let wall = battle.walls.iter().find(|wall| wall.is_on_edge((GridCoord{x: 1, y: 0}.top_right(), GridCoord{x: 1, y: 0}.bottom_right()))).unwrap();
+		let spot = GridCoord{x: 2, y: 0};
+		assert_eq!(near_side_tile(wall, GridCoord{x: 9, y: 0}.center()), spot);
+		//a zombie is already standing on the chewing spot; the newcomer comes from far away
+		let blocked = vec![spot, GridCoord{x: 9, y: 0}];
+		let plan = plan_zombie(GridCoord{x: 9, y: 0}.center(), &[], battle.button.pos, &battle.walls, &blocked);
+		let Some(EnemyBehavior::AttackWalls(_, _, path)) = plan else { panic!("expected a path to a wall, got {:?}", plan.map(|_| "something else")) };
+		assert_eq!(path.last(), Some(&spot));
+	}
+
+	#[test]
+	fn with_nobody_alive_zombies_still_head_for_the_button(){
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.players[0].state = PlayerState::Dead(1000);
+		let plan = plan_zombie(GridCoord{x: 6, y: 0}.center(), &[], battle.button.pos, &battle.walls, &vec![]);
+		assert!(matches!(plan, Some(EnemyBehavior::WalkToButton(..))));
+	}
+
+	#[test]
+	fn a_zombie_with_nowhere_to_go_waits_before_replanning(){
+		//boxed in by other zombies, no walls: can't reach the button and there's nothing to chew
+		let me = GridCoord{x: 5, y: 5};
+		let blocked = vec![me.to_north(1), me.to_south(1), me.to_east(1), me.to_west(1)];
+		assert!(plan_zombie(me.center(), &[], GridCoord{x: 0, y: 0}, &vec![], &blocked).is_none());
+
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.state = BattleState::Live;
+		battle.button.state = ButtonState::Inactive{ticks_left: 100_000};
+		battle.spawn_cooldown = 100_000;
+		battle.players[0].state = PlayerState::Dead(100_000);
+		battle.enemies.push(Enemy::new(me.center()));
+		for tile in &blocked{
+			let mut neighbour = Enemy::new(tile.center());
+			neighbour.behavior = EnemyBehavior::Waiting(1_000_000);
+			battle.enemies.push(neighbour);
+		}
+		let battle = run(battle, 1);
+		assert!(matches!(battle.enemies[0].behavior, EnemyBehavior::Waiting(_)), "should be waiting, not re-planning every tick");
+	}
+
+	#[test]
+	fn zombies_that_walk_up_to_a_wall_actually_damage_it(){
+		//real movement, not a zombie placed on a tile centre. These start points leave zombies
+		//stopped at the edge of their chewing tile if they don't walk on to its centre.
+		for start in [GridCoord{x: 2, y: 9}, GridCoord{x: 7, y: 6}, GridCoord{x: -6, y: -7}]{
+			let mut battle = walled_in_battle();
+			for wall in battle.walls.iter_mut(){
+				wall.health = (100, 100);
+			}
+			battle.enemies.push(Enemy::new(start.center()));
+			let battle = run(battle, 20);
+			let damage: usize = battle.walls.iter().map(|wall| wall.health.1 - wall.health.0).sum::<usize>()
+				+ (12 - battle.walls.len()) * 100;
+			assert!(damage > 0, "zombie from {:?} never damaged a wall", start);
+			let zombie = &battle.enemies[0];
+			let nearest = battle.walls.iter().map(|wall| wall_midpoint(wall).pythagorean_distance_to(&zombie.pos)).fold(f32::MAX, f32::min);
+			assert!(!chewing(zombie) || nearest <= 12.0, "chewing zombie from {:?} is {} units from the wall", start, nearest);
+		}
 	}
 }

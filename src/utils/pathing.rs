@@ -54,7 +54,10 @@ pub fn path_to(
 		let mut connected = Vec::new();
 		let directions = [square.to_north(1), square.to_south(1), square.to_west(1), square.to_east(1)];
 		for &dir in directions.iter() {
-			if !blocked_squares.contains(&dir) && !walls.iter().any(|wall| wall.variant.blocks_zombies() && wall.is_blocking(square, dir)) {
+			//other zombies block their tiles (so crowds self-block in choke points), but never the
+			//destination: zombies can join one already chewing a wall or attacking a player
+			let tile_free = dir == to || !blocked_squares.contains(&dir);
+			if tile_free && !walls.iter().any(|wall| wall.variant.blocks_zombies() && wall.is_blocking(square, dir)) {
 				connected.push(dir);
 			}
 		}
@@ -90,6 +93,5 @@ pub fn path_to(
 			}
 		}
 	}
-	println!("Exhausted open set without finding a path");
 	None
 }

@@ -73,6 +73,26 @@ impl WallSegment {
 		true
 	}
 
+	pub fn is_damaged(&self) -> bool{
+		self.health.0 < self.health.1
+	}
+
+	/// One completed Repair. A damaged segment gets health back, up to its tier's max.
+	/// At full health it converts instead: wall -> window -> door, and door -> window, so
+	/// windows and doors can be toggled but never turned back into a plain wall.
+	/// Tier and health are never changed by a conversion.
+	pub fn repair(&mut self){
+		if self.is_damaged(){
+			self.health.0 = (self.health.0 + tuning::REPAIR_AMOUNT).min(self.health.1);
+			return;
+		}
+		self.variant = match self.variant{
+			WallVariant::Wall => WallVariant::Window,
+			WallVariant::Window => WallVariant::Door,
+			WallVariant::Door => WallVariant::Window,
+		};
+	}
+
 	/// Thickness in world units: thicker walls are higher tiers
 	pub fn thickness(&self) -> i32{
 		match self.tier{

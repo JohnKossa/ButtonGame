@@ -76,3 +76,14 @@ pub const MELEE_FLASH_TICKS: u32 = 5;
 pub const BUILD_SECONDS: f32 = 1.5;
 pub const WALL_TIER_HEALTH: [usize; 3] = [100, 200, 300];
 pub const MAX_WALL_TIER: u8 = WALL_TIER_HEALTH.len() as u8;
+
+/// Repair: how long the bar takes, and how much health one completed repair restores
+pub const REPAIR_SECONDS: f32 = 1.5;
+pub const REPAIR_AMOUNT: usize = 50;
+
+/// Zombie AI: how close a living player must be (in tiles) for a zombie to chase them,
+/// how many of the nearest walls a blocked zombie tries before giving up, and how long a
+/// zombie with nowhere to go waits before re-planning
+pub const ZOMBIE_DETECTION_TILES: f32 = 7.0;
+pub const ZOMBIE_WALL_CANDIDATES: usize = 4;
+pub const ZOMBIE_REPLAN_SECONDS: f32 = 0.5;
