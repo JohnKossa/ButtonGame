@@ -14,7 +14,7 @@ use sdl2::video::FullscreenType;
 
 use input::{InputManager, ControllerSettings};
 use sound_manager::SoundManager;
-use game_context::{GameContext, GameObject};
+use game_context::{DebugSettings, GameContext, GameObject};
 use crate::screens::start::StartScreenContext;
 
 static TICK_RATE: u32 = 30;
@@ -55,7 +55,7 @@ fn main() {
 	let mut game_obj = GameObject{
 		phase: GameContext::StartScreen(StartScreenContext::new()),
 		player: None,
-		fog_of_war: true,
+		debug: DebugSettings::default(),
 
 	};
 
@@ -69,7 +69,13 @@ fn main() {
 		}
 
 		if input_manager.take_fog_toggle(){
-			game_obj.fog_of_war = !game_obj.fog_of_war;
+			game_obj.debug.fog_of_war = !game_obj.debug.fog_of_war;
+		}
+		if input_manager.take_god_mode_toggle(){
+			game_obj.debug.god_mode = !game_obj.debug.god_mode;
+		}
+		if input_manager.take_button_freeze_toggle(){
+			game_obj.debug.button_frozen = !game_obj.debug.button_frozen;
 		}
 		if input_manager.take_fullscreen_toggle(){
 			let window = canvas.window_mut();

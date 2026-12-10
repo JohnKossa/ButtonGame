@@ -90,13 +90,15 @@ pub struct InputManager{
 	/// Global debug/display keys, set when pressed and cleared when read with take_*
 	toggle_fog_pressed: bool,
 	toggle_fullscreen_pressed: bool,
+	toggle_god_mode_pressed: bool,
+	toggle_button_freeze_pressed: bool,
 }
 
 impl InputManager{
 	pub fn new() -> InputManager{
 		let mut devices = HashMap::new();
 		devices.insert(DeviceId::Keyboard, InputState::new());
-		InputManager{ devices, controllers: HashMap::new(), shutdown: false, toggle_fog_pressed: false, toggle_fullscreen_pressed: false }
+		InputManager{ devices, controllers: HashMap::new(), shutdown: false, toggle_fog_pressed: false, toggle_fullscreen_pressed: false, toggle_god_mode_pressed: false, toggle_button_freeze_pressed: false }
 	}
 
 	/// Current input for a device. A disconnected device reads as no input.
@@ -118,6 +120,16 @@ impl InputManager{
 		std::mem::take(&mut self.toggle_fog_pressed)
 	}
 
+	/// True once per press of the god mode debug key ('9')
+	pub fn take_god_mode_toggle(&mut self) -> bool{
+		std::mem::take(&mut self.toggle_god_mode_pressed)
+	}
+
+	/// True once per press of the button freeze debug key ('8')
+	pub fn take_button_freeze_toggle(&mut self) -> bool{
+		std::mem::take(&mut self.toggle_button_freeze_pressed)
+	}
+
 	/// True once per press of the fullscreen key (F11)
 	pub fn take_fullscreen_toggle(&mut self) -> bool{
 		std::mem::take(&mut self.toggle_fullscreen_pressed)
@@ -134,7 +146,9 @@ impl InputManager{
 			//global keys, not tied to a player. Key repeat is ignored so holding them toggles once.
 			Event::KeyDown {keycode: Some(Keycode::Num0 | Keycode::Kp0), repeat: false, .. } => { self.toggle_fog_pressed = true; },
 			Event::KeyDown {keycode: Some(Keycode::F11), repeat: false, .. } => { self.toggle_fullscreen_pressed = true; },
-			Event::KeyDown {keycode: Some(Keycode::Num0 | Keycode::Kp0 | Keycode::F11), .. } => (),
+			Event::KeyDown {keycode: Some(Keycode::Num9 | Keycode::Kp9), repeat: false, .. } => { self.toggle_god_mode_pressed = true; },
+			Event::KeyDown {keycode: Some(Keycode::Num8 | Keycode::Kp8), repeat: false, .. } => { self.toggle_button_freeze_pressed = true; },
+			Event::KeyDown {keycode: Some(Keycode::Num0 | Keycode::Kp0 | Keycode::Num9 | Keycode::Kp9 | Keycode::Num8 | Keycode::Kp8 | Keycode::F11), .. } => (),
 			Event::KeyDown {keycode: Some(code), .. } => set_key(self.device_mut(DeviceId::Keyboard), *code, true),
 			Event::KeyUp {keycode: Some(code), .. } => set_key(self.device_mut(DeviceId::Keyboard), *code, false),
 			Event::ControllerAxisMotion { which, axis, value, .. } => {

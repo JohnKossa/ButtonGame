@@ -14,7 +14,7 @@ use crate::battle_objects::enemy::{Enemy, EnemyBehavior};
 use crate::battle_objects::hud::Hud;
 use crate::battle_objects::other_player::OtherPlayer;
 use crate::battle_objects::projectiles::FriendlyProjectile;
-use crate::game_context::{GameContext, GameObject};
+use crate::game_context::{DebugSettings, GameContext, GameObject};
 use crate::input::{get_player_intent_vector, DeviceId, InputManager, InputState};
 use crate::screens::start::StartScreenContext;
 use crate::sound_manager::SoundManager;
@@ -196,9 +196,9 @@ impl BattleContext{
 		self.spawn_cooldown = tuning::seconds(tuning::SPAWN_INTERVAL_SECONDS);
 	}
 
-	/// Zombies hit the nearest living player in reach. A zombie that has reached a wall it
+	/// Zombies hit the nearest living player in reach (no damage in god mode). A zombie that has reached a wall it
 	/// was sent to attack hits that wall instead. Broken walls are removed.
-	pub fn zombie_attacks(&mut self){
+	pub fn zombie_attacks(&mut self, god_mode: bool){
 		let reach = tuning::ZOMBIE_REACH_TILES * GridCoord::grid_size() as f32;
 		let cooldown = tuning::seconds(tuning::ZOMBIE_ATTACK_SECONDS);
 		let damage = Enemy::attack_power();
@@ -217,7 +217,10 @@ impl BattleContext{
 				.min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
 				.map(|(_, player)| player);
 			if let Some(player) = target_player{
-				player.take_damage(damage);
+				//in god mode the zombie still attacks (and stays on the player), it just does no damage
+				if !god_mode{
+					player.take_damage(damage);
+				}
 				enemy.attack_cooldown = cooldown;
 				continue;
 			}
@@ -327,6 +330,8 @@ impl BattleContext{
 	}
 
 	pub fn handle_tick(game_obj: &mut GameObject, input_manager: &InputManager, my_sound_manager: &mut SoundManager){
+		let god_mode = game_obj.debug.god_mode;
+		let button_frozen = game_obj.debug.button_frozen;
 		let GameContext::Battle(battle_context) = &mut game_obj.phase else {unreachable!("Game object is not in Battle phase")};
 		battle_context.round_time += 1;
 		let learning_timer = battle_context.get_learning_time();
@@ -401,7 +406,7 @@ impl BattleContext{
 			BattleState::Live => {
 				//TODO check for received moves
 				//TODO update world
-				battle_context.camera_state.follow_players(&battle_context.players);
+				battle_context.camera_state.follow_players(&battle_context.players, battle_context.button.pos.center());
 				let in_setup = battle_context.in_setup();
 				let button_pos = battle_context.button.pos;
 				let mut button_pressed = false;
@@ -422,7 +427,7 @@ impl BattleContext{
 				}
 				if !battle_context.in_setup(){
 					battle_context.survival_ticks += 1;
-					if battle_context.button.update(difficulty) == ButtonEvent::Lost{
+					if !button_frozen && battle_context.button.update(difficulty) == ButtonEvent::Lost{
 						battle_context.reset_after_loss();
 						return;
 					}
@@ -589,7 +594,7 @@ impl BattleContext{
 						}
 					}
 				}
-				battle_context.zombie_attacks();
+				battle_context.zombie_attacks(god_mode);
 			},
 			BattleState::Finished => (),
 		};
@@ -637,7 +642,7 @@ pub fn visible_enemies<'a>(ctx: &'a BattleContext, visible_squares: &HashSet<Gri
 		.collect()
 }
 
-pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ctx: &BattleContext, fog_of_war: bool){
+pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ctx: &BattleContext, debug: DebugSettings){
 	let canvas_size = canvas.output_size().unwrap();
 	canvas.clear();
 	canvas.set_draw_color(Color::RGB(0,0,16));
@@ -671,13 +676,13 @@ pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ct
 	for player in &ctx.players{
 		player.render(canvas, background_texture, ctx);
 	}
-	for enemy in visible_enemies(ctx, &visible_squares, fog_of_war){
+	for enemy in visible_enemies(ctx, &visible_squares, debug.fog_of_war){
 		enemy.render(canvas, background_texture, ctx);
 	}
 	for player in &ctx.players{
 		Hud::from_player(player).render(canvas, background_texture, ctx);
 	}
-	render_button_status(canvas, ctx, canvas_size, fog_of_war);
+	render_button_status(canvas, ctx, canvas_size, debug);
 	canvas.present();
 }
 /// A melee swing: every zombie whose body overlaps any of the swing's tiles, and isn't behind
@@ -716,8 +721,8 @@ fn wall_between(a: GameCoord, b: GameCoord, walls: &[WallSegment]) -> bool{
 
 /// Text along the bottom of the screen that every player can see: setup instructions and
 /// the last survival time, or the round timer and the button countdown.
-/// Also a "FOG OFF" warning in the corner while the fog of war debug toggle is off.
-fn render_button_status(canvas: &mut WindowCanvas, ctx: &BattleContext, canvas_size: (u32, u32), fog_of_war: bool){
+/// Also warnings in the corner while debug switches are on: "FOG OFF", "BUTTON FROZEN" and "GOD MODE".
+fn render_button_status(canvas: &mut WindowCanvas, ctx: &BattleContext, canvas_size: (u32, u32), debug: DebugSettings){
 	let ttf_context = sdl2::ttf::init().unwrap();
 	let ui = ui_scale(canvas_size);
 	let font_size = (48.0 * ui) as u16;
@@ -744,10 +749,22 @@ fn render_button_status(canvas: &mut WindowCanvas, ctx: &BattleContext, canvas_s
 			centred_line(&format!("PRESS THE BUTTON! {}", seconds_left), Color::RED, 48, 80);
 		},
 	}
-	if !fog_of_war{
-		let (w, h) = ((120.0 * ui) as u32, (30.0 * ui) as u32);
-		let rect = Rect::new(canvas_size.0 as i32 - w as i32 - (10.0 * ui) as i32, canvas_size.1 as i32 - h as i32 - (10.0 * ui) as i32, w, h);
-		render_text(canvas, &ttf_context, "FOG OFF", font_size, Color::MAGENTA, rect);
+	//debug warnings stack up from the bottom-right corner
+	let mut labels = Vec::new();
+	if !debug.fog_of_war{
+		labels.push("FOG OFF");
+	}
+	if debug.button_frozen{
+		labels.push("BUTTON FROZEN");
+	}
+	if debug.god_mode{
+		labels.push("GOD MODE");
+	}
+	for (row, label) in labels.iter().enumerate(){
+		let (w, h) = ((label.len() as f32 * 17.0 * ui) as u32, (30.0 * ui) as u32);
+		let y = canvas_size.1 as i32 - (h as i32 + (10.0 * ui) as i32) * (row as i32 + 1);
+		let rect = Rect::new(canvas_size.0 as i32 - w as i32 - (10.0 * ui) as i32, y, w, h);
+		render_text(canvas, &ttf_context, label, font_size, Color::MAGENTA, rect);
 	}
 }
 
@@ -815,7 +832,7 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 				battle_player.state = PlayerState::Learning(ActionButton::Primary, 0, learning_timer)
 			}else {
 				//otherwise, activate the ability assigned to primary
-				battle_player.state = activation_state(battle_player.ability_primary, battle_player, button_pos, in_setup);
+				battle_player.state = activation_state(battle_player.ability_primary, battle_player, button_pos, in_setup, walls);
 				if matches!(battle_player.state, PlayerState::MeleeAttacking(0, _)){
 					return PlayerEvent::MeleeSwing;
 				}
@@ -829,7 +846,7 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 				battle_player.state = PlayerState::Learning(ActionButton::Secondary, 0, learning_timer)
 			}else{
 				//otherwise, activate the ability assigned to secondary
-				battle_player.state = activation_state(battle_player.ability_secondary, battle_player, button_pos, in_setup);
+				battle_player.state = activation_state(battle_player.ability_secondary, battle_player, button_pos, in_setup, walls);
 				if matches!(battle_player.state, PlayerState::MeleeAttacking(0, _)){
 					return PlayerEvent::MeleeSwing;
 				}
@@ -903,67 +920,22 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 			//switched buttons or pressed both mid-learn: cancel
 			battle_player.state = PlayerState::Standing;
 		},
-		(PlayerState::BuildPlacing(_,_), None, false, false) => {
+		(PlayerState::BuildPlacing(_, _), Some(_), _, _) => {
+			//moving or turning cancels the build with no partial progress
 			battle_player.state = PlayerState::Standing;
 		},
-		(PlayerState::BuildPlacing(_,_), Some(angle), false, false) => {
-			battle_player.state = PlayerState::Running;
-			battle_player.facing_vector = angle;
-			battle_player.snapped_facing_vector = Direction::from_facing_vector(angle);
-		},
-		(PlayerState::BuildPlacing(curr, max), facing, true, false) if curr < max => {
-			if let Some(x) = facing {
-				battle_player.snapped_facing_vector = Direction::from_facing_vector(x);
-				battle_player.facing_vector = x;
+		(PlayerState::BuildPlacing(curr, max), None, primary, secondary) => {
+			//keep holding the same action button that has Build in its slot
+			let still_holding = (*primary && !*secondary && matches!(battle_player.ability_primary, Build))
+				|| (*secondary && !*primary && matches!(battle_player.ability_secondary, Build));
+			if !still_holding{
+				battle_player.state = PlayerState::Standing;
+			}else if curr + 1 >= *max{
+				build_at(walls, battle_player.build_target());
+				battle_player.state = PlayerState::Standing;
+			}else{
+				battle_player.state = PlayerState::BuildPlacing(curr + 1, *max);
 			}
-			battle_player.state = match battle_player.ability_primary {
-				Build => PlayerState::BuildPlacing(curr+1, *max),
-				_ => PlayerState::Standing
-			};
-		},
-		(PlayerState::BuildPlacing(curr, max), _, true, false) if curr >= max => {
-			if let Build = battle_player.ability_primary {
-				let build_endpoints = match battle_player.snapped_facing_vector{
-					Direction::North => (battle_player.game_coord.to_grid_coord().top_left(), battle_player.game_coord.to_grid_coord().top_right()),
-					Direction::South => (battle_player.game_coord.to_grid_coord().bottom_left(), battle_player.game_coord.to_grid_coord().bottom_right()),
-					Direction::West => (battle_player.game_coord.to_grid_coord().top_left(), battle_player.game_coord.to_grid_coord().bottom_left()),
-					Direction::East => (battle_player.game_coord.to_grid_coord().top_right(), battle_player.game_coord.to_grid_coord().bottom_right())
-				};
-				let new_wall = WallSegment::new(build_endpoints);
-				if walls.iter().all(|wall| wall.endpoints != new_wall.endpoints){
-					walls.push(new_wall);
-				}
-			}
-			battle_player.state = PlayerState::Standing;
-		},
-		(PlayerState::BuildPlacing(curr, max), facing, false, true) if curr < max => {
-			if let Some(x) = facing {
-				battle_player.snapped_facing_vector = Direction::from_facing_vector(x);
-				battle_player.facing_vector = x;
-			}
-			battle_player.state = match battle_player.ability_secondary {
-				Build => PlayerState::BuildPlacing(curr+1, *max),
-				_ => PlayerState::Standing
-			};
-		},
-		(PlayerState::BuildPlacing(curr, max), _, false, true) if curr >= max => {
-			if let Build = battle_player.ability_secondary {
-				let build_endpoints = match battle_player.snapped_facing_vector{
-					Direction::North => (battle_player.game_coord.to_grid_coord().top_left(), battle_player.game_coord.to_grid_coord().top_right()),
-					Direction::South => (battle_player.game_coord.to_grid_coord().bottom_left(), battle_player.game_coord.to_grid_coord().bottom_right()),
-					Direction::West => (battle_player.game_coord.to_grid_coord().top_left(), battle_player.game_coord.to_grid_coord().bottom_left()),
-					Direction::East => (battle_player.game_coord.to_grid_coord().top_right(), battle_player.game_coord.to_grid_coord().bottom_right())
-				};
-				let new_wall = WallSegment::new(build_endpoints);
-				if walls.iter().all(|wall| wall.endpoints != new_wall.endpoints){
-					walls.push(new_wall);
-				}
-			}
-			battle_player.state = PlayerState::Standing;
-		},
-		(PlayerState::BuildPlacing(_, _), _, _, _) => {
-			//switched buttons or pressed both mid-build: cancel
-			battle_player.state = PlayerState::Standing;
 		},
 		(PlayerState::MeleeAttacking(curr, max), _, _, _) => {
 			//recovering from a swing: input is ignored until it finishes
@@ -1029,7 +1001,8 @@ enum PlayerEvent{
 
 /// The state a player enters when using an ability (not learning one).
 /// During setup only Press works, and Press only works next to the button.
-fn activation_state(ability: Ability, battle_player: &BattlePlayerContext, button_pos: GridCoord, in_setup: bool) -> PlayerState{
+/// Build won't start on an edge whose wall is already at the top tier.
+fn activation_state(ability: Ability, battle_player: &BattlePlayerContext, button_pos: GridCoord, in_setup: bool, walls: &[WallSegment]) -> PlayerState{
 	if in_setup && !matches!(ability, ButtonPress){
 		return PlayerState::Standing;
 	}
@@ -1039,11 +1012,26 @@ fn activation_state(ability: Ability, battle_player: &BattlePlayerContext, butto
 		Armor => PlayerState::Standing,
 		RangeAttack => PlayerState::RangeTargeting,
 		Vision => PlayerState::Standing,
-		Build => PlayerState::BuildPlacing(0, 25),
+		//progress bars start at 1: the tick the button is pressed counts, so a bar takes exactly its duration
+		Build if can_build(walls, battle_player.build_target()) => PlayerState::BuildPlacing(1, tuning::seconds(tuning::BUILD_SECONDS)),
+		Build => PlayerState::Standing,
 		Repair => PlayerState::Repairing(0, 25),
-		ButtonPress if is_next_to_button(battle_player, button_pos) => PlayerState::ButtonPressing(0, tuning::seconds(tuning::PRESS_SECONDS)),
+		ButtonPress if is_next_to_button(battle_player, button_pos) => PlayerState::ButtonPressing(1, tuning::seconds(tuning::PRESS_SECONDS)),
 		ButtonPress => PlayerState::Standing,
 		Heal => PlayerState::Healing(0, 25)
+	}
+}
+
+/// Build can start unless the target edge already has a top-tier wall
+fn can_build(walls: &[WallSegment], edge: (GameCoord, GameCoord)) -> bool{
+	walls.iter().find(|wall| wall.is_on_edge(edge)).map_or(true, |wall| wall.can_upgrade())
+}
+
+/// Finish a build: upgrade the wall on this edge, or place a new tier 1 wall if there isn't one
+fn build_at(walls: &mut Vec<WallSegment>, edge: (GameCoord, GameCoord)){
+	match walls.iter_mut().find(|wall| wall.is_on_edge(edge)){
+		Some(wall) => { wall.upgrade(); },
+		None => walls.push(WallSegment::new(edge)),
 	}
 }
 
@@ -1147,7 +1135,7 @@ mod join_tests {
 		let mut game = GameObject{
 			phase: GameContext::Battle(BattleContext::new(PAD_A)),
 			player: Some(Player{device: PAD_A}),
-			fog_of_war: true,
+			debug: DebugSettings::default(),
 		};
 		//skip the Starting state, which starts the music
 		if let GameContext::Battle(battle) = &mut game.phase{
@@ -1170,10 +1158,10 @@ mod join_tests {
 		far.game_coord = GameCoord{x: 2000, y: 0};
 		battle.players.push(far);
 		for _ in 0..200{
-			battle.camera_state.follow_players(&battle.players);
+			battle.camera_state.follow_players(&battle.players, battle.button.pos.center());
 		}
 		assert!(battle.camera_state.scale < 0.6, "scale was {}", battle.camera_state.scale);
-		assert!(battle.camera_state.pos.x > 800 && battle.camera_state.pos.x < 1200, "camera x was {}", battle.camera_state.pos.x);
+		assert_eq!(battle.camera_state.pos, battle.button.pos.center(), "camera stays centred on the button");
 	}
 }
 
@@ -1190,7 +1178,7 @@ mod round_tests {
 		battle.state = BattleState::Live;
 		battle.rng = Rng::new(99);
 		battle.players[0].ability_primary = ButtonPress;
-		let game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), fog_of_war: true };
+		let game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), debug: DebugSettings::default() };
 		(game, InputManager::new(), SoundManager::new())
 	}
 
@@ -1215,7 +1203,7 @@ mod round_tests {
 		input.input_for_test(DeviceId::Keyboard).btn_down = true;
 		tick(&mut game, &input, &mut sound, press_ticks() - 1);
 		assert!(battle(&mut game).in_setup(), "the press bar hasn't filled yet");
-		tick(&mut game, &input, &mut sound, 2);
+		tick(&mut game, &input, &mut sound, 1);
 		assert!(!battle(&mut game).in_setup(), "a full press starts the round");
 		assert!(matches!(battle(&mut game).button.state, ButtonState::Inactive{..}));
 
@@ -1324,7 +1312,7 @@ mod zombie_tests {
 	fn no_zombies_spawn_during_setup(){
 		let mut battle = BattleContext::new(DeviceId::Keyboard);
 		battle.state = BattleState::Live;
-		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), fog_of_war: true };
+		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), debug: DebugSettings::default() };
 		let input = InputManager::new();
 		let mut sound = SoundManager::new();
 		for _ in 0..TICK_RATE * 20{
@@ -1377,19 +1365,19 @@ mod zombie_tests {
 	fn touching_zombie_hits_once_per_second_and_armor_halves_it(){
 		let mut battle = round_in_progress();
 		battle.enemies.push(Enemy::new(battle.players[0].game_coord));
-		battle.zombie_attacks();
+		battle.zombie_attacks(false);
 		assert_eq!(battle.players[0].health.0, 100 - Enemy::attack_power());
 		for _ in 0..tuning::seconds(tuning::ZOMBIE_ATTACK_SECONDS) - 1{
-			battle.zombie_attacks();
+			battle.zombie_attacks(false);
 		}
 		assert_eq!(battle.players[0].health.0, 100 - Enemy::attack_power(), "still cooling down");
-		battle.zombie_attacks();
+		battle.zombie_attacks(false);
 		assert_eq!(battle.players[0].health.0, 100 - 2 * Enemy::attack_power());
 
 		let mut armored = round_in_progress();
 		armored.players[0].ability_secondary = Armor;
 		armored.enemies.push(Enemy::new(armored.players[0].game_coord));
-		armored.zombie_attacks();
+		armored.zombie_attacks(false);
 		assert_eq!(armored.players[0].health.0, 100 - Enemy::attack_power() / 2);
 	}
 
@@ -1398,7 +1386,7 @@ mod zombie_tests {
 		let mut battle = round_in_progress();
 		let pos = battle.players[0].game_coord;
 		battle.enemies.push(Enemy::new(GameCoord{x: pos.x + 2 * GridCoord::grid_size(), y: pos.y}));
-		battle.zombie_attacks();
+		battle.zombie_attacks(false);
 		assert_eq!(battle.players[0].health.0, 100);
 	}
 
@@ -1409,11 +1397,11 @@ mod zombie_tests {
 		battle.players[0].game_coord = GridCoord{x: 5, y: 5}.center();
 		battle.players[0].health.0 = 5;
 		battle.enemies.push(Enemy::new(battle.players[0].game_coord));
-		battle.zombie_attacks();
+		battle.zombie_attacks(false);
 		assert!(!battle.players[0].is_alive());
 		assert!(battle.get_visible_squares().is_empty(), "dead players don't see");
 
-		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), fog_of_war: true };
+		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), debug: DebugSettings::default() };
 		let input = InputManager::new();
 		let mut sound = SoundManager::new();
 		for _ in 0..tuning::seconds(tuning::RESPAWN_SECONDS){
@@ -1443,10 +1431,10 @@ mod zombie_tests {
 		let hits_needed = (100 + Enemy::attack_power() - 1) / Enemy::attack_power();
 		let ticks_needed = (hits_needed - 1) * tuning::seconds(tuning::ZOMBIE_ATTACK_SECONDS) + 1;
 		for _ in 0..ticks_needed - 1{
-			battle.zombie_attacks();
+			battle.zombie_attacks(false);
 		}
 		assert_eq!(battle.walls.len(), 1, "wall should survive until the last hit");
-		battle.zombie_attacks();
+		battle.zombie_attacks(false);
 		assert!(battle.walls.is_empty());
 	}
 
@@ -1458,7 +1446,7 @@ mod zombie_tests {
 		battle.walls[0].variant = WallVariant::Window;
 		battle.enemies.push(Enemy::new(tile.center()));
 		for _ in 0..TICK_RATE * 5{
-			battle.zombie_attacks();
+			battle.zombie_attacks(false);
 		}
 		assert_eq!(battle.walls[0].health.0, 100);
 	}
@@ -1471,9 +1459,10 @@ mod zombie_tests {
 		far.state = PlayerState::Dead(100);
 		battle.players.push(far);
 		for _ in 0..200{
-			battle.camera_state.follow_players(&battle.players);
+			battle.camera_state.follow_players(&battle.players, battle.button.pos.center());
 		}
-		assert!(battle.camera_state.pos.x.abs() < 300, "camera drifted to {}", battle.camera_state.pos.x);
+		assert_eq!(battle.camera_state.pos, battle.button.pos.center());
+		assert!(battle.camera_state.scale > 1.0, "a dead player far away shouldn't zoom the camera out (scale {})", battle.camera_state.scale);
 	}
 
 	#[test]
@@ -1483,7 +1472,7 @@ mod zombie_tests {
 		battle.players[0].game_coord = player_pos;
 		battle.enemies.push(Enemy::new(GridCoord{x: 14, y: 0}.center()));
 		let start_distance = battle.enemies[0].pos.pythagorean_distance_to(&player_pos);
-		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), fog_of_war: true };
+		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), debug: DebugSettings::default() };
 		let input = InputManager::new();
 		let mut sound = SoundManager::new();
 		for _ in 0..20{
@@ -1514,7 +1503,7 @@ mod zombie_tests {
 		battle.players[0].game_coord = GameCoord{x: corner.x - 3, y: corner.y + 3};
 		battle.enemies.push(Enemy::new(GameCoord{x: corner.x + 3, y: corner.y - 3}));
 		for _ in 0..TICK_RATE * 5{
-			battle.zombie_attacks();
+			battle.zombie_attacks(false);
 		}
 		assert_eq!(battle.players[0].health.0, 100);
 	}
@@ -1528,7 +1517,7 @@ mod zombie_tests {
 		battle.players[0].game_coord = GameCoord{x: edge_x - 3, y: tile.center().y};
 		battle.enemies.push(Enemy::new(GameCoord{x: edge_x + 3, y: tile.center().y}));
 		for _ in 0..TICK_RATE * 5{
-			battle.zombie_attacks();
+			battle.zombie_attacks(false);
 		}
 		assert_eq!(battle.players[0].health.0, 100);
 	}
@@ -1538,7 +1527,7 @@ mod zombie_tests {
 		let mut battle = round_in_progress();
 		box_in_player(&mut battle, GridCoord{x: 20, y: 20});
 		battle.enemies.push(Enemy::new(battle.players[0].game_coord));
-		battle.zombie_attacks();
+		battle.zombie_attacks(false);
 		assert_eq!(battle.players[0].health.0, 100 - Enemy::attack_power());
 	}
 }
@@ -1558,7 +1547,7 @@ mod melee_tests {
 		battle.spawn_cooldown = 100_000;
 		battle.players[0].game_coord = GridCoord{x: 10, y: 0}.center();
 		battle.players[0].ability_primary = MeleeAttack;
-		let game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), fog_of_war: true };
+		let game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), debug: DebugSettings::default() };
 		(game, InputManager::new(), SoundManager::new())
 	}
 
@@ -1716,5 +1705,269 @@ mod fog_tests {
 		battle.players[0].state = PlayerState::Dead(100);
 		let visible = battle.get_visible_squares();
 		assert!(visible_enemies(&battle, &visible, true).is_empty());
+	}
+}
+
+#[cfg(test)]
+mod god_mode_tests {
+	use super::*;
+	use crate::game_context::Player;
+
+	fn round_in_progress() -> BattleContext{
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.state = BattleState::Live;
+		battle.button.state = ButtonState::Inactive{ticks_left: 100_000};
+		battle.spawn_cooldown = 100_000;
+		battle
+	}
+
+	#[test]
+	fn god_mode_stops_zombies_hurting_players_but_not_walls(){
+		let mut battle = round_in_progress();
+		battle.enemies.push(Enemy::new(battle.players[0].game_coord));
+		let tile = GridCoord{x: 6, y: 6};
+		battle.walls.push(WallSegment::new((tile.top_left(), tile.top_right())));
+		let mut chewer = Enemy::new(tile.center());
+		chewer.behavior = EnemyBehavior::AttackWalls(0, 1_000_000, Vec::new());
+		battle.enemies.push(chewer);
+		for _ in 0..TICK_RATE * 5{
+			battle.zombie_attacks(true);
+		}
+		assert_eq!(battle.players[0].health.0, tuning::PLAYER_MAX_HEALTH);
+		assert!(battle.walls.is_empty() || battle.walls[0].health.0 < 100, "walls still take damage");
+	}
+
+	#[test]
+	fn the_god_mode_switch_reaches_the_battle(){
+		let mut battle = round_in_progress();
+		battle.enemies.push(Enemy::new(battle.players[0].game_coord));
+		let mut game = GameObject{
+			phase: GameContext::Battle(battle),
+			player: Some(Player{device: DeviceId::Keyboard}),
+			debug: DebugSettings{ god_mode: true, ..DebugSettings::default() },
+		};
+		let input = InputManager::new();
+		let mut sound = SoundManager::new();
+		for _ in 0..TICK_RATE * 3{
+			BattleContext::handle_tick(&mut game, &input, &mut sound);
+		}
+		let GameContext::Battle(battle) = &mut game.phase else { panic!() };
+		assert_eq!(battle.players[0].health.0, tuning::PLAYER_MAX_HEALTH);
+
+		game.debug.god_mode = false;
+		for _ in 0..TICK_RATE * 3{
+			BattleContext::handle_tick(&mut game, &input, &mut sound);
+		}
+		let GameContext::Battle(battle) = &game.phase else { panic!() };
+		assert!(battle.players[0].health.0 < tuning::PLAYER_MAX_HEALTH, "damage resumes when god mode is off");
+	}
+}
+
+#[cfg(test)]
+mod build_tests {
+	use super::*;
+	use crate::battle_objects::buildables::WallVariant;
+	use crate::game_context::Player;
+
+	/// A round in progress: keyboard player on tile (10, 0) facing east, Build in primary
+	fn new_game() -> (GameObject, InputManager, SoundManager){
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.state = BattleState::Live;
+		battle.button.state = ButtonState::Inactive{ticks_left: 100_000};
+		battle.spawn_cooldown = 100_000;
+		battle.players[0].game_coord = GridCoord{x: 10, y: 0}.center();
+		battle.players[0].ability_primary = Build;
+		let game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), debug: DebugSettings::default() };
+		(game, InputManager::new(), SoundManager::new())
+	}
+
+	fn battle(game: &mut GameObject) -> &mut BattleContext{
+		let GameContext::Battle(battle) = &mut game.phase else { panic!("not in battle") };
+		battle
+	}
+
+	fn tick(game: &mut GameObject, input: &InputManager, sound: &mut SoundManager, times: u32){
+		for _ in 0..times{
+			BattleContext::handle_tick(game, input, sound);
+		}
+	}
+
+	fn build_ticks() -> u32{
+		tuning::seconds(tuning::BUILD_SECONDS)
+	}
+
+	/// The east edge of tile (10, 0)
+	fn east_edge() -> (GameCoord, GameCoord){
+		let tile = GridCoord{x: 10, y: 0};
+		(tile.top_right(), tile.bottom_right())
+	}
+
+	/// Hold the build button for a full bar, then let go
+	fn build_once(game: &mut GameObject, input: &mut InputManager, sound: &mut SoundManager){
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(game, input, sound, build_ticks());
+		input.input_for_test(DeviceId::Keyboard).btn_down = false;
+		tick(game, input, sound, 1);
+	}
+
+	#[test]
+	fn holding_build_for_the_full_bar_places_a_tier_1_wall_on_the_facing_edge(){
+		let (mut game, mut input, mut sound) = new_game();
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, build_ticks() - 1);
+		assert!(battle(&mut game).walls.is_empty(), "the bar hasn't filled yet");
+		tick(&mut game, &input, &mut sound, 1);
+		let walls = &battle(&mut game).walls;
+		assert_eq!(walls.len(), 1);
+		assert!(walls[0].is_on_edge(east_edge()));
+		assert_eq!((walls[0].tier, walls[0].health), (1, (100, 100)));
+	}
+
+	#[test]
+	fn building_again_upgrades_up_to_tier_3_then_stops(){
+		let (mut game, mut input, mut sound) = new_game();
+		build_once(&mut game, &mut input, &mut sound);
+		build_once(&mut game, &mut input, &mut sound);
+		assert_eq!((battle(&mut game).walls[0].tier, battle(&mut game).walls[0].health), (2, (200, 200)));
+		build_once(&mut game, &mut input, &mut sound);
+		assert_eq!((battle(&mut game).walls[0].tier, battle(&mut game).walls[0].health), (3, (300, 300)));
+
+		//at the top tier the bar doesn't even start
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, 1);
+		assert!(matches!(battle(&mut game).players[0].state, PlayerState::Standing));
+		tick(&mut game, &input, &mut sound, build_ticks() * 2);
+		assert_eq!(battle(&mut game).walls.len(), 1);
+		assert_eq!(battle(&mut game).walls[0].tier, 3);
+	}
+
+	#[test]
+	fn upgrading_keeps_existing_damage_and_the_window(){
+		let mut wall = WallSegment::new(east_edge());
+		wall.health.0 = 40;
+		wall.variant = WallVariant::Window;
+		assert!(wall.upgrade());
+		assert_eq!((wall.tier, wall.health, wall.variant), (2, (140, 200), WallVariant::Window));
+		assert!(wall.upgrade());
+		assert_eq!(wall.health, (240, 300));
+		assert!(!wall.upgrade(), "no tier past 3");
+		assert_eq!((wall.tier, wall.health), (3, (240, 300)));
+	}
+
+	#[test]
+	fn building_from_the_other_side_upgrades_the_same_wall(){
+		let (mut game, mut input, mut sound) = new_game();
+		build_once(&mut game, &mut input, &mut sound);
+		//stand on the neighbouring tile, facing back west at the same edge
+		{
+			let player = &mut battle(&mut game).players[0];
+			player.game_coord = GridCoord{x: 11, y: 0}.center();
+			player.snapped_facing_vector = Direction::West;
+		}
+		build_once(&mut game, &mut input, &mut sound);
+		let walls = &battle(&mut game).walls;
+		assert_eq!(walls.len(), 1);
+		assert_eq!(walls[0].tier, 2);
+	}
+
+	#[test]
+	fn moving_or_turning_mid_build_cancels_with_no_progress(){
+		let (mut game, mut input, mut sound) = new_game();
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, build_ticks() - 2);
+		input.input_for_test(DeviceId::Keyboard).dpad_up = true;
+		tick(&mut game, &input, &mut sound, 1);
+		input.input_for_test(DeviceId::Keyboard).dpad_up = false;
+		input.input_for_test(DeviceId::Keyboard).btn_down = false;
+		tick(&mut game, &input, &mut sound, 3);
+		assert!(battle(&mut game).walls.is_empty());
+		//starting again needs a whole new bar
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, 3);
+		assert!(battle(&mut game).walls.is_empty());
+	}
+
+	#[test]
+	fn walls_get_thicker_with_tier(){
+		let mut wall = WallSegment::new(east_edge());
+		let t1 = wall.thickness();
+		wall.upgrade();
+		let t2 = wall.thickness();
+		wall.upgrade();
+		let t3 = wall.thickness();
+		assert!(t1 < t2 && t2 < t3);
+	}
+}
+
+#[cfg(test)]
+mod button_freeze_tests {
+	use super::*;
+	use crate::game_context::Player;
+
+	fn game_with_button(state: ButtonState, frozen: bool) -> GameObject{
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.state = BattleState::Live;
+		battle.spawn_cooldown = 100_000;
+		battle.button.state = state;
+		GameObject{
+			phase: GameContext::Battle(battle),
+			player: Some(Player{device: DeviceId::Keyboard}),
+			debug: DebugSettings{ button_frozen: frozen, ..DebugSettings::default() },
+		}
+	}
+
+	fn button_state(game: &GameObject) -> ButtonState{
+		let GameContext::Battle(battle) = &game.phase else { panic!() };
+		battle.button.state.clone()
+	}
+
+	fn tick(game: &mut GameObject, times: u32){
+		let input = InputManager::new();
+		let mut sound = SoundManager::new();
+		for _ in 0..times{
+			BattleContext::handle_tick(game, &input, &mut sound);
+		}
+	}
+
+	#[test]
+	fn frozen_quiet_button_never_activates(){
+		let mut game = game_with_button(ButtonState::Inactive{ticks_left: 5}, true);
+		tick(&mut game, TICK_RATE * 120);
+		assert_eq!(button_state(&game), ButtonState::Inactive{ticks_left: 5});
+	}
+
+	#[test]
+	fn frozen_active_countdown_pauses_and_never_loses(){
+		let mut game = game_with_button(ButtonState::Active{ticks_left: 3}, true);
+		tick(&mut game, TICK_RATE * 120);
+		assert_eq!(button_state(&game), ButtonState::Active{ticks_left: 3});
+		let GameContext::Battle(battle) = &game.phase else { panic!() };
+		assert!(battle.last_survival_ticks.is_none(), "no loss while frozen");
+		assert!(battle.survival_ticks > 0, "the round itself keeps running");
+	}
+
+	#[test]
+	fn unfreezing_resumes_the_countdown(){
+		let mut game = game_with_button(ButtonState::Active{ticks_left: 3}, true);
+		tick(&mut game, 10);
+		game.debug.button_frozen = false;
+		tick(&mut game, 5);
+		assert!(matches!(button_state(&game), ButtonState::NeverPressed), "countdown ran out: back to setup");
+		let GameContext::Battle(battle) = &game.phase else { panic!() };
+		assert!(battle.last_survival_ticks.is_some());
+	}
+
+	#[test]
+	fn frozen_button_can_still_be_pressed_quiet(){
+		let mut game = game_with_button(ButtonState::Active{ticks_left: 3}, true);
+		let GameContext::Battle(battle) = &mut game.phase else { panic!() };
+		battle.players[0].ability_primary = ButtonPress;
+		let mut input = InputManager::new();
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		let mut sound = SoundManager::new();
+		for _ in 0..tuning::seconds(tuning::PRESS_SECONDS){
+			BattleContext::handle_tick(&mut game, &input, &mut sound);
+		}
+		assert!(matches!(button_state(&game), ButtonState::Inactive{..}));
 	}
 }

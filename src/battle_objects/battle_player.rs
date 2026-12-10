@@ -1,7 +1,7 @@
 use sdl2::render::{Texture, WindowCanvas};
 use sdl2::rect::{Point, Rect};
 use sdl2::pixels::Color;
-use crate::battle_objects::buildables::WallSegment;
+use crate::battle_objects::buildables::{edge_rect, WallSegment};
 use crate::battle_objects::coordinates::{Direction, GameCoord, GridCoord};
 use crate::input::DeviceId;
 use crate::tuning;
@@ -75,6 +75,17 @@ impl BattlePlayerContext{
 		self.state = PlayerState::Standing;
 		self.facing_vector = 0.0;
 		self.snapped_facing_vector = Direction::East;
+	}
+
+	/// The edge of the player's tile they're facing: where Build places or upgrades a wall
+	pub fn build_target(&self) -> (GameCoord, GameCoord){
+		let tile = self.game_coord.to_grid_coord();
+		match self.snapped_facing_vector{
+			Direction::North => (tile.top_left(), tile.top_right()),
+			Direction::South => (tile.bottom_left(), tile.bottom_right()),
+			Direction::West => (tile.top_left(), tile.bottom_left()),
+			Direction::East => (tile.top_right(), tile.bottom_right()),
+		}
 	}
 
 	/// Tiles a melee swing covers: the tile in front, the tiles either side of it, and the
@@ -223,6 +234,17 @@ impl BattleRenderable for BattlePlayerContext{
 		let player_color = player.color();
 		canvas.set_draw_color(player_color);
 		canvas.fill_rect(player_rect).unwrap();
+		//while building, outline the edge the wall will go on
+		if let PlayerState::BuildPlacing(_, _) = player.state{
+			let (start, end) = player.build_target();
+			let rect = edge_rect(
+				start.to_display_coord(camera.pos, camera.scale, canvas_size),
+				end.to_display_coord(camera.pos, camera.scale, canvas_size),
+				(camera.scale * 9.0) as u32,
+			);
+			canvas.set_draw_color(player_color);
+			canvas.draw_rect(rect).unwrap();
+		}
 		//flash the swing's tiles (not the player's own) just after a melee attack
 		if let PlayerState::MeleeAttacking(cur, _) = player.state{
 			if cur < tuning::MELEE_FLASH_TICKS{

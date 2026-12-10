@@ -71,3 +71,8 @@ pub const MELEE_DAMAGE: u32 = 50;
 pub const MELEE_RECOVERY_SECONDS: f32 = 0.4;
 /// How many ticks at the start of the recovery the swing is drawn for
 pub const MELEE_FLASH_TICKS: u32 = 5;
+
+/// Building: how long the build bar takes, and each wall tier's max health (tier 1 first)
+pub const BUILD_SECONDS: f32 = 1.5;
+pub const WALL_TIER_HEALTH: [usize; 3] = [100, 200, 300];
+pub const MAX_WALL_TIER: u8 = WALL_TIER_HEALTH.len() as u8;

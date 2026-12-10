@@ -37,37 +37,30 @@ impl CameraState{
 		self.viewport = viewport;
 	}
 
-	pub fn smooth_scroll(&mut self, target: &GameCoord){
-		let dx = target.x - self.pos.x;
-		let dy = target.y - self.pos.y;
-		self.pos.x = self.pos.x + (0.1 * dx as f32) as i32;
-		self.pos.y = self.pos.y + (0.1 * dy as f32) as i32;
-	}
-
-	/// Shared couch co-op camera: centre on everyone and zoom out only as far as
-	/// needed to fit every player and their full sight cone.
+	/// Shared couch co-op camera: stays centred on the button and only zooms, out as far as
+	/// needed to fit every player and their full sight cone. Keeping the centre fixed stops
+	/// the whole world sliding around as players move.
 	/// Dead players are ignored, so they don't stretch the view while waiting to respawn.
-	pub fn follow_players(&mut self, players: &[BattlePlayerContext]){
+	pub fn follow_players(&mut self, players: &[BattlePlayerContext], centre: GameCoord){
+		self.pos = centre;
 		if !players.iter().any(|player| player.is_alive()){
 			return;
 		}
 		let margin = GridCoord::grid_size();
-		let (mut min_x, mut min_y, mut max_x, mut max_y) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+		//furthest anything needs to be shown from the centre, horizontally and vertically
+		let (mut reach_x, mut reach_y) = (margin, margin);
 		for player in players.iter().filter(|player| player.is_alive()){
 			let points = std::iter::once(player.game_coord).chain(player.vision_cone_extent());
 			for point in points{
-				min_x = min_x.min(point.x - margin);
-				min_y = min_y.min(point.y - margin);
-				max_x = max_x.max(point.x + margin);
-				max_y = max_y.max(point.y + margin);
+				reach_x = reach_x.max((point.x - centre.x).abs() + margin);
+				reach_y = reach_y.max((point.y - centre.y).abs() + margin);
 			}
 		}
-		let target = GameCoord{x: (min_x + max_x) / 2, y: (min_y + max_y) / 2};
-		let fit_scale = (self.viewport.0 as f32 / (max_x - min_x) as f32)
-			.min(self.viewport.1 as f32 / (max_y - min_y) as f32);
+		//the centre is fixed, so each reach has to fit in half the window
+		let fit_scale = (self.viewport.0 as f32 / 2.0 / reach_x as f32)
+			.min(self.viewport.1 as f32 / 2.0 / reach_y as f32);
 		let target_scale = fit_scale.min(self.max_scale());
 
-		self.smooth_scroll(&target);
 		self.scale += (target_scale - self.scale) * 0.1;
 	}
 }
@@ -79,7 +72,7 @@ mod tests{
 
 	fn settle(camera: &mut CameraState, players: &[BattlePlayerContext]){
 		for _ in 0..300{
-			camera.follow_players(players);
+			camera.follow_players(players, GameCoord{x: 0, y: 0});
 		}
 	}
 
@@ -113,8 +106,9 @@ mod tests{
 		let mut camera = CameraState::new();
 		camera.set_viewport((1920, 1080));
 		settle(&mut camera, &players);
-		//the whole span (plus sight cones) must fit in the window width
+		//the far player (plus sight cone) must fit in the half of the window right of the button
 		let span_pixels = 2000.0 * camera.scale;
-		assert!(span_pixels < 1920.0, "span was {} pixels wide", span_pixels);
+		assert!(span_pixels < 960.0, "span was {} pixels wide", span_pixels);
+		assert_eq!(camera.pos, GameCoord{x: 0, y: 0}, "camera stays on the button");
 	}
 }

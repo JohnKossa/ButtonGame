@@ -9,8 +9,8 @@ use crate::sound_manager::SoundManager;
 pub struct GameObject{
 	pub phase: GameContext,
 	pub player: Option<Player>,
-	/// Debug: when false, every zombie is drawn even if no player can see it (toggle with '0')
-	pub fog_of_war: bool,
+	/// Keyboard debug switches
+	pub debug: DebugSettings,
 }
 
 impl GameObject{
@@ -34,7 +34,7 @@ impl GameObject{
 
 	pub fn render(&self, canvas: &mut WindowCanvas, background_texture: &Texture){
 		match &self.phase{
-			Battle(battle) => render_battle(canvas, background_texture, &battle, self.fog_of_war),
+			Battle(battle) => render_battle(canvas, background_texture, &battle, self.debug),
 			StartScreen(ctx) => render_start_screen(canvas, background_texture, &ctx),
 		}
 	}
@@ -49,4 +49,20 @@ pub enum GameContext{
 pub struct Player{
 	/// The device that controls this player
 	pub device: DeviceId,
+}
+/// Debug switches toggled from the keyboard. They last until the game is closed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DebugSettings{
+	/// When false, every zombie is drawn even if no player can see it ('0')
+	pub fog_of_war: bool,
+	/// When true, zombies can't hurt players ('9'). Walls still take damage and the button can still run out.
+	/// When true, the button's timers are stopped: it never activates and an active countdown is paused ('8')
+	pub button_frozen: bool,
+	pub god_mode: bool,
+}
+
+impl Default for DebugSettings{
+	fn default() -> DebugSettings{
+		DebugSettings{ fog_of_war: true, god_mode: false, button_frozen: false }
+	}
 }

@@ -1,6 +1,8 @@
 use sdl2::pixels::Color;
+use sdl2::rect::{Point, Rect};
 use crate::battle_objects::coordinates::{GameCoord, GridCoord};
 use crate::screens::battle::BattleRenderable;
+use crate::tuning;
 
 /// What a wall segment lets through. Changing the variant never changes
 /// the segment's tier or health (see DESIGN.md, "Wall segments").
@@ -44,8 +46,40 @@ pub struct WallSegment{
 impl WallSegment {
 	/// A freshly built tier 1 wall
 	pub fn new(endpoints: (GameCoord, GameCoord)) -> WallSegment{
-		//TODO per-tier max health is still TBD in DESIGN.md
-		WallSegment{ endpoints, tier: 1, health: (100, 100), variant: WallVariant::Wall }
+		let max = tuning::WALL_TIER_HEALTH[0];
+		WallSegment{ endpoints, tier: 1, health: (max, max), variant: WallVariant::Wall }
+	}
+
+	/// True if this segment sits on the given edge (endpoints in either order)
+	pub fn is_on_edge(&self, edge: (GameCoord, GameCoord)) -> bool{
+		self.endpoints == edge || self.endpoints == (edge.1, edge.0)
+	}
+
+	pub fn can_upgrade(&self) -> bool{
+		self.tier < tuning::MAX_WALL_TIER
+	}
+
+	/// Up one tier. Max health rises to the new tier's, and current health rises by the same
+	/// amount, so existing damage stays until repaired. Windows and doors stay what they are.
+	/// Returns false (and changes nothing) at the top tier.
+	pub fn upgrade(&mut self) -> bool{
+		if !self.can_upgrade(){
+			return false;
+		}
+		self.tier += 1;
+		let new_max = tuning::WALL_TIER_HEALTH[self.tier as usize - 1];
+		let gained = new_max - self.health.1;
+		self.health = (self.health.0 + gained, new_max);
+		true
+	}
+
+	/// Thickness in world units: thicker walls are higher tiers
+	pub fn thickness(&self) -> i32{
+		match self.tier{
+			1 => 2,
+			2 => 4,
+			_ => 7,
+		}
 	}
 
 	/// True if this segment sits on the edge between the two grid squares.
@@ -74,21 +108,37 @@ impl WallSegment {
 	}
 }
 
+/// Screen rectangle for an axis-aligned edge between two display points, `thickness` pixels thick
+pub fn edge_rect(start: Point, end: Point, thickness: u32) -> Rect{
+	let thickness = thickness.max(1);
+	let half = thickness as i32 / 2;
+	let (min_x, max_x) = (start.x.min(end.x), start.x.max(end.x));
+	let (min_y, max_y) = (start.y.min(end.y), start.y.max(end.y));
+	if start.y == end.y{
+		//horizontal: extend by half the thickness at each end so corners join up
+		Rect::new(min_x - half, min_y - half, (max_x - min_x) as u32 + thickness, thickness)
+	}else{
+		Rect::new(min_x - half, min_y - half, thickness, (max_y - min_y) as u32 + thickness)
+	}
+}
+
 impl BattleRenderable for WallSegment{
 	fn render(&self, canvas: &mut sdl2::render::WindowCanvas, _background_texture: &sdl2::render::Texture, ctx: &crate::screens::battle::BattleContext){
-		//set color to green if health is full, red if health is low, yellow if health is in between
 		let camera_coord = ctx.camera_state.pos;
 		let camera_scale = ctx.camera_state.scale;
 		let canvas_size = canvas.output_size().unwrap();
+		//colour shows health: green if healthy, yellow if damaged, red if nearly broken
 		let draw_color = match self.health.0 as f32 / self.health.1 as f32{
 			x if x<=0.25 => Color::RED,
 			x if x<=0.75 => Color::YELLOW,
 			_ => Color::GREEN,
 		};
+		//thickness shows tier
+		let thickness = (self.thickness() as f32 * camera_scale).round() as u32;
 		let start = self.endpoints.0.to_display_coord(camera_coord, camera_scale, canvas_size);
 		let end = self.endpoints.1.to_display_coord(camera_coord, camera_scale, canvas_size);
 		canvas.set_draw_color(draw_color);
-		canvas.draw_line(start, end).unwrap();
+		canvas.fill_rect(edge_rect(start, end, thickness)).unwrap();
 
 		//mark windows and doors by recolouring the middle third of the segment
 		let marker_color = match self.variant{
@@ -98,11 +148,10 @@ impl BattleRenderable for WallSegment{
 		};
 		if let Some(color) = marker_color{
 			let (dx, dy) = (end.x - start.x, end.y - start.y);
+			let third_start = Point::new(start.x + dx/3, start.y + dy/3);
+			let third_end = Point::new(start.x + 2*dx/3, start.y + 2*dy/3);
 			canvas.set_draw_color(color);
-			canvas.draw_line(
-				sdl2::rect::Point::new(start.x + dx/3, start.y + dy/3),
-				sdl2::rect::Point::new(start.x + 2*dx/3, start.y + 2*dy/3)
-			).unwrap();
+			canvas.fill_rect(edge_rect(third_start, third_end, thickness)).unwrap();
 		}
 	}
 }

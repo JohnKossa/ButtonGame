@@ -99,7 +99,7 @@ Walls block it exactly as they block normal sight. Designed to pair with Ranged,
 
 ### Build
 - Walls are placed on tile edges. A new wall has low health and blocks movement and sight.
-- Building on an existing wall upgrades it, up to 3 durability tiers. Building on a tier-3 wall does nothing.
+- Building on an existing wall upgrades it, up to 3 durability tiers. Building on a tier-3 wall does nothing: the build bar doesn't start.
 - An upgrade adds the difference in max health between the two tiers to the wall's current health. Existing damage stays until it's repaired.
 - Uses a progress bar. The builder is helpless while building.
 
@@ -155,6 +155,8 @@ Each player uses one device: a gamepad, or the keyboard (one keyboard player).
 | Quit | Esc | — |
 | Toggle fullscreen | F11 | — |
 | Toggle fog of war (debug) | 0 | — |
+| Toggle god mode (debug): zombies can't hurt players | 9 | — |
+| Freeze the button (debug): it never activates and an active countdown pauses | 8 | — |
 
 ## Joining
 
@@ -177,7 +179,7 @@ After the round starts, a device that isn't controlling anyone can hold Start to
 
 ## Camera (local co-op)
 
-All players share one screen; it never splits. The camera zooms out only as far as it needs to so that every player and their full vision cone are on screen, and no further. The game keeps players fairly close to the button, so the zoom should stay manageable.
+All players share one screen; it never splits. The camera stays centred on the button and only zooms: out only as far as it needs to so that every player and their full vision cone are on screen, and no further. Keeping the centre fixed stops the world sliding around as players move. The game keeps players fairly close to the button, so the zoom should stay manageable.
 
 ---
 
@@ -205,7 +207,9 @@ Numbers the design or code already commits to. Everything marked *TBD* needs a v
 | Near sight (normal / Vision) | 3×3 / 5×5 |
 | Ray range (normal / Vision) | 5 / 10 tiles (Vision value under review) |
 | Tile size | 20 world units |
-| Build / Repair / Heal bar lengths | *TBD* |
+| Build bar | 1.5 s (placeholder) |
+| Repair / Heal bar lengths | *TBD* |
+| Wall max health by tier (1 / 2 / 3) | 100 / 200 / 300 (placeholder) |
 | Ranged range | *TBD* (longer than 10 tiles?) |
 | Zombie spawn ring radius | furthest wall + 8 tiles |
 | Player / zombie / wall health and damage | 100 health each, zombie attack 12 (code defaults) |
