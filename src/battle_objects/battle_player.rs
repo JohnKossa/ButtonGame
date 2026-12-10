@@ -189,7 +189,9 @@ impl BattleRenderable for BattlePlayerContext{
 			PlayerState::RangeAttacking(cur, max) => {
 				render_progress(cur, max);
 			}
-			PlayerState::ButtonPressing(_,_) => {}
+			PlayerState::ButtonPressing(cur, max) => {
+				render_progress(cur, max);
+			}
 			PlayerState::BuildChoosing => {}
 			PlayerState::BuildPlacing(cur, max) => {
 				render_progress(cur, max);

@@ -6,6 +6,7 @@ mod sound_manager;
 mod game_context;
 mod battle_objects;
 mod utils;
+mod tuning;
 
 use std::time::{Duration, Instant};
 use sdl2::image::{LoadTexture};

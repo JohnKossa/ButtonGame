@@ -16,7 +16,8 @@ pub fn render_progress_bar(canvas: &mut sdl2::render::WindowCanvas, x: i32, y: i
 }
 
 pub fn render_text(canvas: &mut sdl2::render::WindowCanvas, ttf_context: &Sdl2TtfContext, text: &str, font_size: u16, color: Color, target: Rect){
-	let font = ttf_context.load_font("assets/fonts/The_Frontman.ttf", font_size).unwrap();
+	//The_Frontman.ttf has blank digits and no ':' or '!', so use towerruins for now
+	let font = ttf_context.load_font("assets/fonts/towerruins.ttf", font_size).unwrap();
 	let surface = font.render(text)
 		.blended(color)
 		.unwrap();

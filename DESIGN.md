@@ -191,10 +191,11 @@ Numbers the design or code already commits to. Everything marked *TBD* needs a v
 | Swap cooldown | 30 s |
 | Respawn time | 30 s |
 | Learning bar | 30 frames (1 s at 30 fps) |
-| Press bar | 2–3 s |
+| Press bar | 2.5 s (design range 2–3 s) |
 | Button countdown, minimum | ~15 s |
-| Button countdown, starting | *TBD* |
-| Button inactive delay (random range, start → end) | *TBD* |
+| Button countdown, starting | 45 s (placeholder) |
+| Button inactive delay (random range, start → end) | 20–40 s → 8–15 s (placeholder) |
+| Difficulty ramp (start → full difficulty) | 10 min, linear (placeholder) |
 | Armor damage reduction | 50% |
 | Vision ray cone | 45° |
 | Ranged targeting cone | 30° |

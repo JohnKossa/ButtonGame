@@ -5,9 +5,9 @@ use sdl2::render::{Texture, WindowCanvas};
 
 use crate::battle_objects::ability_plots::AbilityPlot;
 use crate::battle_objects::battle_player::Ability::{Armor, Blank, Build, ButtonPress, Heal, MeleeAttack, RangeAttack, Repair, Vision};
-use crate::battle_objects::battle_player::{BattlePlayerContext, PlayerState, MAX_PLAYERS};
+use crate::battle_objects::battle_player::{Ability, BattlePlayerContext, PlayerState, MAX_PLAYERS};
 use crate::battle_objects::buildables::WallSegment;
-use crate::battle_objects::button::{Button, ButtonState};
+use crate::battle_objects::button::{Button, ButtonEvent, ButtonState};
 use crate::battle_objects::camera::CameraState;
 use crate::battle_objects::coordinates::{Direction, GameCoord, GridCoord};
 use crate::battle_objects::enemy::{Enemy, EnemyBehavior};
@@ -21,6 +21,9 @@ use crate::sound_manager::SoundManager;
 use crate::utils::collisions::line_to_line_intersect;
 use crate::utils::pathing::path_to;
 use crate::utils::render_utils::render_text;
+use crate::utils::rng::Rng;
+use crate::utils::time_utils::format_ticks;
+use crate::tuning;
 use crate::TICK_RATE;
 
 #[derive(Clone)]
@@ -44,6 +47,11 @@ pub struct BattleContext{
 	pub players: Vec<BattlePlayerContext>,
 	pub join_holds: HashMap<DeviceId, JoinHold>,
 	pub round_time: u32, //frame count for the battle context
+	/// Ticks since the button was first pressed this round. 0 during setup.
+	pub survival_ticks: u32,
+	/// How long the previous round lasted, shown during setup after a loss
+	pub last_survival_ticks: Option<u32>,
+	pub rng: Rng,
 	pub camera_state: CameraState,
 	pub button: Button,
 	pub other_players: Vec<OtherPlayer>,
@@ -62,6 +70,9 @@ impl BattleContext{
 		BattleContext{
 			state: BattleState::Starting,//TODO change this to starting once we have state transitions
 			round_time: 0,
+			survival_ticks: 0,
+			last_survival_ticks: None,
+			rng: Rng::from_time(),
 			players: vec![BattlePlayerContext::new(player_device, 0)],
 			join_holds,
 			button: Button::new(),
@@ -127,6 +138,25 @@ impl BattleContext{
 					.unwrap_or(0);
 				self.players.push(BattlePlayerContext::new(device, slot));
 			}
+		}
+	}
+
+	/// The button countdown ran out: clear the field, gather everyone at the button,
+	/// remember the survival time and go back to setup. Players stay joined.
+	pub fn reset_after_loss(&mut self){
+		self.last_survival_ticks = Some(self.survival_ticks);
+		self.survival_ticks = 0;
+		self.enemies.clear();
+		self.walls.clear();
+		self.friendly_projectiles.clear();
+		self.button.reset();
+		//anyone holding Start right now must release it before it counts as a join/leave
+		self.join_holds.clear();
+		for player in &mut self.players{
+			player.game_coord = BattlePlayerContext::spawn_point(player.slot);
+			player.state = PlayerState::Standing;
+			player.facing_vector = 0.0;
+			player.snapped_facing_vector = Direction::East;
 		}
 	}
 
@@ -289,10 +319,24 @@ impl BattleContext{
 				//TODO check for received moves
 				//TODO update world
 				battle_context.camera_state.follow_players(&battle_context.players);
-				battle_context.button.update();
+				let in_setup = battle_context.in_setup();
+				let button_pos = battle_context.button.pos;
+				let mut button_pressed = false;
 				for battle_player in &mut battle_context.players{
 					let input_state = input_manager.get(battle_player.device);
-					update_player(battle_player, input_state, &battle_context.ability_plots, &mut battle_context.walls, learning_timer);
+					let event = update_player(battle_player, input_state, &battle_context.ability_plots, &mut battle_context.walls, learning_timer, button_pos, in_setup);
+					button_pressed |= event == PlayerEvent::PressedButton;
+				}
+				let difficulty = tuning::difficulty(battle_context.survival_ticks);
+				if button_pressed{
+					battle_context.button.press(difficulty, &mut battle_context.rng);
+				}
+				if !battle_context.in_setup(){
+					battle_context.survival_ticks += 1;
+					if battle_context.button.update(difficulty) == ButtonEvent::Lost{
+						battle_context.reset_after_loss();
+						return;
+					}
 				}
 				let player_squares: Vec<GridCoord> = battle_context.players.iter().map(|p| p.game_coord.to_grid_coord()).collect();
 				//TODO handle enemy moves
@@ -531,12 +575,36 @@ pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ct
 	for player in &ctx.players{
 		Hud::from_player(player).render(canvas, background_texture, ctx);
 	}
-	if ctx.in_setup(){
-		let ttf_context = sdl2::ttf::init().unwrap();
-		render_text(canvas, &ttf_context, "Hold Start to join or leave", 32, Color::WHITE, Rect::new((canvas_size.0 as i32 - 360)/2, canvas_size.1 as i32 - 60, 360, 40));
-	}
+	render_button_status(canvas, ctx, canvas_size);
 	canvas.present();
 }
+/// Text along the bottom of the screen that every player can see: setup instructions and
+/// the last survival time, or the round timer and the button countdown.
+fn render_button_status(canvas: &mut WindowCanvas, ctx: &BattleContext, canvas_size: (u32, u32)){
+	let ttf_context = sdl2::ttf::init().unwrap();
+	//render_text stretches text to fit its box, so size boxes by character count
+	let mut centred_line = |text: &str, color: Color, line_height: u32, from_bottom: i32|{
+		let width = text.len() as u32 * line_height * 11 / 20;
+		let rect = Rect::new((canvas_size.0 as i32 - width as i32) / 2, canvas_size.1 as i32 - from_bottom, width, line_height);
+		render_text(canvas, &ttf_context, text, 48, color, rect);
+	};
+	match ctx.button.state{
+		ButtonState::NeverPressed => {
+			if let Some(ticks) = ctx.last_survival_ticks{
+				centred_line(&format!("Survived {}", format_ticks(ticks)), Color::YELLOW, 56, 150);
+			}
+			centred_line("Hold Start to join or leave. Press the button to begin.", Color::WHITE, 32, 60);
+		},
+		ButtonState::Inactive{..} => {
+			centred_line(&format!("Time {}", format_ticks(ctx.survival_ticks)), Color::WHITE, 40, 70);
+		},
+		ButtonState::Active{ticks_left} => {
+			let seconds_left = (ticks_left + TICK_RATE - 1) / TICK_RATE;
+			centred_line(&format!("PRESS THE BUTTON! {}", seconds_left), Color::RED, 48, 80);
+		},
+	}
+}
+
 /// Push a player back out of any wall they've moved into. Doors don't block players.
 fn resolve_player_collisions(battle_player: &mut BattlePlayerContext, walls: &[WallSegment]){
 	let player_grid_corner_coords = [
@@ -582,7 +650,7 @@ fn resolve_player_collisions(battle_player: &mut BattlePlayerContext, walls: &[W
 }
 
 /// Advance one player's state machine (moving, learning, building, ...) from their device's input
-fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputState, ability_plots: &[AbilityPlot], walls: &mut Vec<WallSegment>, learning_timer: u32){
+fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputState, ability_plots: &[AbilityPlot], walls: &mut Vec<WallSegment>, learning_timer: u32, button_pos: GridCoord, in_setup: bool) -> PlayerEvent{
 	match (&battle_player.state, get_player_intent_vector(input_state), &input_state.btn_down, &input_state.btn_right){
 		(PlayerState::Standing, None, false, false) => (),
 		(PlayerState::Standing, Some(x), false, false) => {
@@ -601,17 +669,7 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 				battle_player.state = PlayerState::Learning(ActionButton::Primary, 0, learning_timer)
 			}else {
 				//otherwise, activate the ability assigned to primary
-				battle_player.state = match battle_player.ability_primary {
-					Blank => PlayerState::Standing,
-					MeleeAttack => PlayerState::MeleeAttacking(0, 25),
-					Armor => PlayerState::Standing,
-					RangeAttack => PlayerState::RangeTargeting,
-					Vision => PlayerState::Standing,
-					Build => PlayerState::BuildPlacing(0, 25),
-					Repair => PlayerState::Repairing(0, 25),
-					ButtonPress => PlayerState::ButtonPressing(0, 25),
-					Heal => PlayerState::Healing(0, 25)
-				}
+				battle_player.state = activation_state(battle_player.ability_primary, battle_player, button_pos, in_setup);
 			}
 		},
 		(PlayerState::Standing,_, false, true) =>{
@@ -621,18 +679,8 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 			if let Some(_) = player_in_plot {
 				battle_player.state = PlayerState::Learning(ActionButton::Secondary, 0, learning_timer)
 			}else{
-				//otherwise, activate the ability assigned to primary
-				battle_player.state = match battle_player.ability_secondary {
-					Blank => PlayerState::Standing,
-					MeleeAttack => PlayerState::MeleeAttacking(0,25),
-					Armor => PlayerState::Standing,
-					RangeAttack => PlayerState::RangeTargeting,
-					Vision => PlayerState::Standing,
-					Build => PlayerState::BuildPlacing(0, 25),
-					Repair => PlayerState::Repairing(0, 25),
-					ButtonPress => PlayerState::ButtonPressing(0, 25),
-					Heal => PlayerState::Healing(0, 25)
-				}
+				//otherwise, activate the ability assigned to secondary
+				battle_player.state = activation_state(battle_player.ability_secondary, battle_player, button_pos, in_setup);
 			}
 		},
 		(PlayerState::Standing, _, true, true) => {
@@ -781,15 +829,62 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 			battle_player.state = PlayerState::Standing;
 			//TODO implement
 		},
-		(PlayerState::ButtonPressing(_, _), _, _, _) =>{
+		(PlayerState::ButtonPressing(_, _), Some(_), _, _) =>{
+			//moving cancels the press with no partial progress
 			battle_player.state = PlayerState::Standing;
-			//TODO implement
+		},
+		(PlayerState::ButtonPressing(curr, max), None, primary, secondary) =>{
+			//keep holding the same action button that has Press in its slot
+			let still_holding = (*primary && !*secondary && matches!(battle_player.ability_primary, ButtonPress))
+				|| (*secondary && !*primary && matches!(battle_player.ability_secondary, ButtonPress));
+			if !still_holding{
+				battle_player.state = PlayerState::Standing;
+			}else if curr + 1 >= *max{
+				battle_player.state = PlayerState::Standing;
+				return PlayerEvent::PressedButton;
+			}else{
+				battle_player.state = PlayerState::ButtonPressing(curr + 1, *max);
+			}
 		},
 		(PlayerState::RangeAttacking(_,_), _, _, _) | (PlayerState::BuildChoosing, _, _, _) =>{
 			battle_player.state = PlayerState::Standing;
 			//TODO implement
 		},
 	}
+	PlayerEvent::None
+}
+
+/// Something a player did that affects the rest of the battle
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PlayerEvent{
+	None,
+	PressedButton,
+}
+
+/// The state a player enters when using an ability (not learning one).
+/// During setup only Press works, and Press only works next to the button.
+fn activation_state(ability: Ability, battle_player: &BattlePlayerContext, button_pos: GridCoord, in_setup: bool) -> PlayerState{
+	if in_setup && !matches!(ability, ButtonPress){
+		return PlayerState::Standing;
+	}
+	match ability {
+		Blank => PlayerState::Standing,
+		MeleeAttack => PlayerState::MeleeAttacking(0, 25),
+		Armor => PlayerState::Standing,
+		RangeAttack => PlayerState::RangeTargeting,
+		Vision => PlayerState::Standing,
+		Build => PlayerState::BuildPlacing(0, 25),
+		Repair => PlayerState::Repairing(0, 25),
+		ButtonPress if is_next_to_button(battle_player, button_pos) => PlayerState::ButtonPressing(0, tuning::seconds(tuning::PRESS_SECONDS)),
+		ButtonPress => PlayerState::Standing,
+		Heal => PlayerState::Healing(0, 25)
+	}
+}
+
+/// On the button's tile or one of the 8 around it
+fn is_next_to_button(battle_player: &BattlePlayerContext, button_pos: GridCoord) -> bool{
+	let tile = battle_player.game_coord.to_grid_coord();
+	(tile.x - button_pos.x).abs() <= 1 && (tile.y - button_pos.y).abs() <= 1
 }
 
 #[cfg(test)]
@@ -912,5 +1007,129 @@ mod join_tests {
 		}
 		assert!(battle.camera_state.scale < 0.6, "scale was {}", battle.camera_state.scale);
 		assert!(battle.camera_state.pos.x > 800 && battle.camera_state.pos.x < 1200, "camera x was {}", battle.camera_state.pos.x);
+	}
+}
+
+#[cfg(test)]
+mod round_tests {
+	use super::*;
+	use crate::game_context::Player;
+
+	const PAD: DeviceId = DeviceId::Gamepad(3);
+
+	/// A battle already past its first tick (so no music), with the keyboard player holding Press in primary
+	fn new_game() -> (GameObject, InputManager, SoundManager){
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.state = BattleState::Live;
+		battle.rng = Rng::new(99);
+		battle.players[0].ability_primary = ButtonPress;
+		let game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}) };
+		(game, InputManager::new(), SoundManager::new())
+	}
+
+	fn battle(game: &mut GameObject) -> &mut BattleContext{
+		let GameContext::Battle(battle) = &mut game.phase else { panic!("not in battle") };
+		battle
+	}
+
+	fn tick(game: &mut GameObject, input: &InputManager, sound: &mut SoundManager, times: u32){
+		for _ in 0..times{
+			BattleContext::handle_tick(game, input, sound);
+		}
+	}
+
+	fn press_ticks() -> u32{
+		tuning::seconds(tuning::PRESS_SECONDS)
+	}
+
+	#[test]
+	fn holding_press_next_to_the_button_starts_the_round_and_closes_joining(){
+		let (mut game, mut input, mut sound) = new_game();
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, press_ticks() - 1);
+		assert!(battle(&mut game).in_setup(), "the press bar hasn't filled yet");
+		tick(&mut game, &input, &mut sound, 2);
+		assert!(!battle(&mut game).in_setup(), "a full press starts the round");
+		assert!(matches!(battle(&mut game).button.state, ButtonState::Inactive{..}));
+
+		input.input_for_test(PAD).btn_start = true;
+		tick(&mut game, &input, &mut sound, TICK_RATE * 2);
+		assert_eq!(battle(&mut game).players.len(), 1, "no joining once the round has started");
+	}
+
+	#[test]
+	fn press_needs_to_be_next_to_the_button(){
+		let (mut game, mut input, mut sound) = new_game();
+		battle(&mut game).players[0].game_coord = GridCoord{x: 3, y: 3}.center();
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, press_ticks() * 2);
+		assert!(battle(&mut game).in_setup());
+	}
+
+	#[test]
+	fn moving_or_releasing_cancels_the_press(){
+		let (mut game, mut input, mut sound) = new_game();
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, press_ticks() - 3);
+		input.input_for_test(DeviceId::Keyboard).dpad_left = true;
+		tick(&mut game, &input, &mut sound, 1);
+		input.input_for_test(DeviceId::Keyboard).dpad_left = false;
+		assert!(matches!(battle(&mut game).players[0].state, PlayerState::Standing));
+		//starting again needs a full bar, not just the last few ticks
+		tick(&mut game, &input, &mut sound, 5);
+		assert!(battle(&mut game).in_setup());
+
+		input.input_for_test(DeviceId::Keyboard).btn_down = false;
+		tick(&mut game, &input, &mut sound, 1);
+		assert!(matches!(battle(&mut game).players[0].state, PlayerState::Standing));
+	}
+
+	#[test]
+	fn other_abilities_do_nothing_during_setup(){
+		let (mut game, mut input, mut sound) = new_game();
+		battle(&mut game).players[0].ability_primary = Build;
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, 60);
+		assert!(battle(&mut game).walls.is_empty());
+		assert!(matches!(battle(&mut game).players[0].state, PlayerState::Standing));
+	}
+
+	#[test]
+	fn losing_clears_the_field_and_returns_to_setup(){
+		let (mut game, mut input, mut sound) = new_game();
+		input.input_for_test(PAD).btn_start = true;
+		tick(&mut game, &input, &mut sound, TICK_RATE);
+		input.input_for_test(PAD).btn_start = false;
+		assert_eq!(battle(&mut game).players.len(), 2);
+
+		{
+			let battle = battle(&mut game);
+			battle.button.state = ButtonState::Active{ticks_left: 0};
+			battle.survival_ticks = 500;
+			battle.walls.push(WallSegment::new((GridCoord{x: 4, y: 4}.top_left(), GridCoord{x: 4, y: 4}.top_right())));
+			battle.players[1].game_coord = GridCoord{x: 9, y: -6}.center();
+			battle.players[1].ability_primary = Build;
+		}
+		tick(&mut game, &input, &mut sound, 1);
+
+		let battle = battle(&mut game);
+		assert!(battle.in_setup());
+		assert_eq!(battle.last_survival_ticks, Some(501));
+		assert_eq!(battle.survival_ticks, 0);
+		assert!(battle.walls.is_empty());
+		assert!(battle.enemies.is_empty());
+		assert_eq!(battle.players.len(), 2, "players stay joined");
+		assert_eq!(battle.players[1].game_coord, BattlePlayerContext::spawn_point(1));
+		assert!(matches!(battle.players[1].ability_primary, Build), "abilities are kept");
+	}
+
+	#[test]
+	fn active_button_pressed_in_time_survives(){
+		let (mut game, mut input, mut sound) = new_game();
+		battle(&mut game).button.state = ButtonState::Active{ticks_left: press_ticks() + 5};
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, press_ticks() + 1);
+		assert!(matches!(battle(&mut game).button.state, ButtonState::Inactive{..}));
+		assert!(battle(&mut game).last_survival_ticks.is_none());
 	}
 }

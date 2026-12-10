@@ -1,0 +1,44 @@
+//! Gameplay numbers in one place. Most are placeholders until playtesting (see the
+//! tuning table in DESIGN.md).
+
+use crate::TICK_RATE;
+
+pub fn seconds(s: f32) -> u32{
+	(s * TICK_RATE as f32) as u32
+}
+
+/// How long the press bar takes to fill
+pub const PRESS_SECONDS: f32 = 2.5;
+
+/// Difficulty ramps linearly from 0 at the round start to 1 after this long
+pub const RAMP_SECONDS: f32 = 600.0;
+
+/// Active button countdown at the start of a round, and the floor it shrinks to
+pub const COUNTDOWN_START_SECONDS: f32 = 45.0;
+pub const COUNTDOWN_MIN_SECONDS: f32 = 15.0;
+
+/// Random range for how long the button stays inactive before activating,
+/// at the start of a round and once difficulty has fully ramped
+pub const INACTIVE_START_SECONDS: (f32, f32) = (20.0, 40.0);
+pub const INACTIVE_END_SECONDS: (f32, f32) = (8.0, 15.0);
+
+/// 0.0 at the round start, rising to 1.0 after RAMP_SECONDS
+pub fn difficulty(survival_ticks: u32) -> f32{
+	(survival_ticks as f32 / (RAMP_SECONDS * TICK_RATE as f32)).min(1.0)
+}
+
+fn lerp(from: f32, to: f32, t: f32) -> f32{
+	from + (to - from) * t
+}
+
+pub fn countdown_ticks(difficulty: f32) -> u32{
+	seconds(lerp(COUNTDOWN_START_SECONDS, COUNTDOWN_MIN_SECONDS, difficulty))
+}
+
+/// (min, max) ticks the button stays inactive
+pub fn inactive_range_ticks(difficulty: f32) -> (u32, u32){
+	(
+		seconds(lerp(INACTIVE_START_SECONDS.0, INACTIVE_END_SECONDS.0, difficulty)),
+		seconds(lerp(INACTIVE_START_SECONDS.1, INACTIVE_END_SECONDS.1, difficulty)),
+	)
+}
