@@ -14,6 +14,7 @@ use crate::battle_objects::enemy::{Enemy, EnemyBehavior};
 use crate::battle_objects::hud::Hud;
 use crate::battle_objects::other_player::OtherPlayer;
 use crate::battle_objects::projectiles::FriendlyProjectile;
+use crate::battle_objects::ward::Ward;
 use crate::game_context::{DebugSettings, GameContext, GameObject};
 use crate::input::{get_player_intent_vector, DeviceId, InputManager, InputState};
 use crate::screens::start::StartScreenContext;
@@ -59,6 +60,7 @@ pub struct BattleContext{
 	pub other_players: Vec<OtherPlayer>,
 	pub walls: Vec<WallSegment>,
 	pub friendly_projectiles: Vec<FriendlyProjectile>,
+	pub wards: Vec<Ward>,
 	pub enemies: Vec<Enemy>,
 	pub ability_plots : Vec<AbilityPlot>
 }
@@ -83,6 +85,7 @@ impl BattleContext{
 			walls: Vec::new(),
 			other_players: Vec::new(),
 			friendly_projectiles: Vec::new(),
+			wards: Vec::new(),
 			//zombies only appear once the round starts
 			enemies: Vec::new(),
 			ability_plots: vec![
@@ -146,6 +149,7 @@ impl BattleContext{
 		self.enemies.clear();
 		self.walls.clear();
 		self.friendly_projectiles.clear();
+		self.wards.clear();
 		self.button.reset();
 		//anyone holding Start right now must release it before it counts as a join/leave
 		self.join_holds.clear();
@@ -154,6 +158,58 @@ impl BattleContext{
 			//also brings dead players back
 			player.respawn();
 		}
+	}
+
+	/// Hurt, living teammates next to this healer: touching any tile of the 3x3 block around the
+	/// healer's tile, even partly. The healer never counts, so they can't heal themselves.
+	pub fn heal_targets(&self, healer_index: usize) -> Vec<usize>{
+		let healer_tile = self.players[healer_index].game_coord.to_grid_coord();
+		self.players.iter().enumerate()
+			.filter(|(index, player)| *index != healer_index && player.is_alive() && player.health.0 < player.health.1)
+			.filter(|(_, player)| {
+				(-1..=1).any(|dx| (-1..=1).any(|dy| {
+					body_overlaps_tile(player.game_coord, BattlePlayerContext::width(), healer_tile.offset((dx, dy)))
+				}))
+			})
+			.map(|(index, _)| index)
+			.collect()
+	}
+
+	/// Wards can't go on the button or on an ability tile
+	pub fn can_place_ward_at(&self, tile: GridCoord) -> bool{
+		tile != self.button.pos && !self.ability_plots.iter().any(|plot| plot.pos == tile)
+	}
+
+	/// Whether Heal would do anything for this player right now: heal someone, or plant a ward
+	pub fn heal_would_act(&self, healer_index: usize) -> bool{
+		!self.heal_targets(healer_index).is_empty()
+			|| self.can_place_ward_at(self.players[healer_index].game_coord.to_grid_coord())
+	}
+
+	/// A heal bar finished. Heal every hurt teammate next to the healer, or if there are none,
+	/// plant a ward on the healer's tile. A ward already on that tile is replaced (so its time
+	/// is refreshed), and a healer at their ward limit loses their oldest ward.
+	pub fn finish_heal(&mut self, healer_index: usize){
+		let targets = self.heal_targets(healer_index);
+		if !targets.is_empty(){
+			for index in targets{
+				let player = &mut self.players[index];
+				player.health.0 = (player.health.0 + tuning::HEAL_AMOUNT).min(player.health.1);
+			}
+			return;
+		}
+		let healer = &self.players[healer_index];
+		let tile = healer.game_coord.to_grid_coord();
+		if !self.can_place_ward_at(tile){
+			return;
+		}
+		let (slot, color) = (healer.slot, healer.color());
+		self.wards.retain(|ward| ward.pos != tile);
+		while self.wards.iter().filter(|ward| ward.owner_slot == slot).count() >= tuning::WARDS_PER_HEALER{
+			let oldest = self.wards.iter().position(|ward| ward.owner_slot == slot).unwrap();
+			self.wards.remove(oldest);
+		}
+		self.wards.push(Ward::new(tile, slot, color));
 	}
 
 	/// A player released a ranged shot: damage lands on their target immediately, and an arrow
@@ -261,9 +317,27 @@ impl BattleContext{
 		walls.retain(|wall| wall.health.0 > 0);
 	}
 
-	/// Shared fog of war: every square any player can see
+	/// Shared fog of war: every square any living player or ward can see
 	pub fn get_visible_squares(&self) -> HashSet<GridCoord>{
-		self.players.iter().filter(|player| player.is_alive()).flat_map(|player| self.visible_squares_for(player)).collect()
+		let from_players = self.players.iter().filter(|player| player.is_alive()).flat_map(|player| self.visible_squares_for(player));
+		let from_wards = self.wards.iter().flat_map(|ward| self.visible_squares_around(ward.pos, tuning::WARD_SIGHT_RADIUS));
+		from_players.chain(from_wards).collect()
+	}
+
+	/// Every tile within `radius` of `centre` (a square block), checked from the centre tile.
+	/// Tiles cut off by walls or doors stay hidden; windows don't block. Used for a player's
+	/// near sight and for wards.
+	fn visible_squares_around(&self, centre: GridCoord, radius: i32) -> HashSet<GridCoord>{
+		let mut visible = HashSet::new();
+		for dx in -radius..=radius{
+			for dy in -radius..=radius{
+				let square = centre.offset((dx, dy));
+				if !line_blocked(centre.center(), square.center(), &self.walls, |wall| wall.variant.blocks_sight()){
+					visible.insert(square);
+				}
+			}
+		}
+		visible
 	}
 
 	/// What one player can see: near sight (the block of tiles around them) plus ray sight
@@ -271,18 +345,8 @@ impl BattleContext{
 	fn visible_squares_for(&self, player: &BattlePlayerContext) -> HashSet<GridCoord>{
 		let player_square = player.game_coord.to_grid_coord();
 		let sight_blocked = |from: GameCoord, square: &GridCoord| line_blocked(from, square.center(), &self.walls, |wall| wall.variant.blocks_sight());
-		let mut visible = HashSet::new();
-
-		//near sight: every tile within the radius, checked from the centre of the player's tile
-		let near = player.near_sight_radius() as i32;
-		for dx in -near..=near{
-			for dy in -near..=near{
-				let square = player_square.offset((dx, dy));
-				if !sight_blocked(player_square.center(), &square){
-					visible.insert(square);
-				}
-			}
-		}
+		//near sight: the block of tiles around the player
+		let mut visible = self.visible_squares_around(player_square, player.near_sight_radius() as i32);
 
 		//ray sight: a cone widening by a tile on each side per tile of distance, built facing
 		//north then turned to the way the player is facing
@@ -399,15 +463,21 @@ impl BattleContext{
 			BattleState::Live => {
 				//TODO check for received moves
 				//TODO update world
-				battle_context.camera_state.follow_players(&battle_context.players, battle_context.button.pos.center());
+				battle_context.camera_state.follow_players(&battle_context.players, &battle_context.wards, battle_context.button.pos.center());
 				let in_setup = battle_context.in_setup();
 				let button_pos = battle_context.button.pos;
 				let mut button_pressed = false;
 				let mut archers = Vec::new();
+				let mut healers = Vec::new();
+				//whether Heal would do anything for each player, worked out before anyone moves
+				let heal_available: Vec<bool> = (0..battle_context.players.len()).map(|index| battle_context.heal_would_act(index)).collect();
 				for (index, battle_player) in battle_context.players.iter_mut().enumerate(){
 					let input_state = input_manager.get(battle_player.device);
-					let event = update_player(battle_player, input_state, &battle_context.ability_plots, &mut battle_context.walls, learning_timer, button_pos, in_setup);
+					let event = update_player(battle_player, input_state, &battle_context.ability_plots, &mut battle_context.walls, learning_timer, button_pos, in_setup, heal_available[index]);
 					button_pressed |= event == PlayerEvent::PressedButton;
+					if event == PlayerEvent::HealFinished{
+						healers.push(index);
+					}
 					if event == PlayerEvent::FireArrow{
 						archers.push(index);
 					}
@@ -425,7 +495,11 @@ impl BattleContext{
 						battle_context.fire_arrow(index, &visible_squares);
 					}
 				}
+				for index in healers{
+					battle_context.finish_heal(index);
+				}
 				battle_context.friendly_projectiles.retain_mut(|arrow| arrow.update());
+				battle_context.wards.retain_mut(|ward| ward.update());
 				let difficulty = tuning::difficulty(battle_context.survival_ticks);
 				if button_pressed{
 					battle_context.button.press(difficulty, &mut battle_context.rng);
@@ -610,6 +684,9 @@ pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ct
 		).unwrap();
 	}
 	ctx.button.render(canvas, background_texture, ctx);
+	for ward in &ctx.wards{
+		ward.render(canvas, background_texture, ctx);
+	}
 	for ability_plot in &ctx.ability_plots{
 		ability_plot.render(canvas, background_texture, ctx);
 	}
@@ -644,9 +721,15 @@ fn melee_hit(battle_player: &BattlePlayerContext, enemies: &mut Vec<Enemy>, wall
 
 /// True if any part of the zombie's body is inside the tile (touching the edge doesn't count)
 fn zombie_overlaps_tile(enemy: &Enemy, tile: GridCoord) -> bool{
+	body_overlaps_tile(enemy.pos, Enemy::width(), tile)
+}
+
+/// True if any part of a square body (centred at `pos`, `width` across) is inside the tile.
+/// Touching the edge doesn't count.
+fn body_overlaps_tile(pos: GameCoord, width: u32, tile: GridCoord) -> bool{
 	let centre = tile.center();
-	let reach = GridCoord::grid_size() / 2 + Enemy::width() as i32 / 2;
-	(enemy.pos.x - centre.x).abs() < reach && (enemy.pos.y - centre.y).abs() < reach
+	let reach = GridCoord::grid_size() / 2 + width as i32 / 2;
+	(pos.x - centre.x).abs() < reach && (pos.y - centre.y).abs() < reach
 }
 
 /// What an idle zombie does next, in order of preference:
@@ -910,7 +993,7 @@ fn resolve_player_collisions(battle_player: &mut BattlePlayerContext, walls: &[W
 }
 
 /// Advance one player's state machine (moving, learning, building, ...) from their device's input
-fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputState, ability_plots: &[AbilityPlot], walls: &mut Vec<WallSegment>, learning_timer: u32, button_pos: GridCoord, in_setup: bool) -> PlayerEvent{
+fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputState, ability_plots: &[AbilityPlot], walls: &mut Vec<WallSegment>, learning_timer: u32, button_pos: GridCoord, in_setup: bool, heal_available: bool) -> PlayerEvent{
 	match (&battle_player.state, get_player_intent_vector(input_state), &input_state.btn_down, &input_state.btn_right){
 		(PlayerState::Standing, None, false, false) => (),
 		(PlayerState::Standing, Some(x), false, false) => {
@@ -927,7 +1010,7 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 				battle_player.state = PlayerState::Learning(ActionButton::Primary, 0, learning_timer)
 			}else {
 				//otherwise, activate the ability assigned to primary
-				battle_player.state = activation_state(battle_player.ability_primary, battle_player, button_pos, in_setup, walls);
+				battle_player.state = activation_state(battle_player.ability_primary, battle_player, button_pos, in_setup, walls, heal_available);
 				if matches!(battle_player.state, PlayerState::MeleeAttacking(0, _)){
 					return PlayerEvent::MeleeSwing;
 				}
@@ -941,7 +1024,7 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 				battle_player.state = PlayerState::Learning(ActionButton::Secondary, 0, learning_timer)
 			}else{
 				//otherwise, activate the ability assigned to secondary
-				battle_player.state = activation_state(battle_player.ability_secondary, battle_player, button_pos, in_setup, walls);
+				battle_player.state = activation_state(battle_player.ability_secondary, battle_player, button_pos, in_setup, walls, heal_available);
 				if matches!(battle_player.state, PlayerState::MeleeAttacking(0, _)){
 					return PlayerEvent::MeleeSwing;
 				}
@@ -1062,9 +1145,19 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 				PlayerState::RangeAttacking(curr + 1, *max)
 			};
 		},
-		(PlayerState::Healing(_,_), _, _, _) =>{
+		(PlayerState::Healing(_, _), Some(_), _, _) =>{
+			//moving cancels the heal with no partial progress
 			battle_player.state = PlayerState::Standing;
-			//TODO implement
+		},
+		(PlayerState::Healing(curr, max), None, primary, secondary) =>{
+			if !holding_slot_with(battle_player, *primary, *secondary, |ability| matches!(ability, Heal)){
+				battle_player.state = PlayerState::Standing;
+			}else if curr + 1 >= *max{
+				battle_player.state = PlayerState::Standing;
+				return PlayerEvent::HealFinished;
+			}else{
+				battle_player.state = PlayerState::Healing(curr + 1, *max);
+			}
 		},
 		(PlayerState::Repairing(_, _), Some(_), _, _) => {
 			//moving or turning cancels the repair with no partial progress
@@ -1117,6 +1210,8 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 enum PlayerEvent{
 	None,
 	PressedButton,
+	/// Finished a heal bar this tick: heal or plant a ward
+	HealFinished,
 	/// Released a ranged shot this tick
 	FireArrow,
 	/// Started a melee swing this tick: damage lands immediately
@@ -1125,8 +1220,9 @@ enum PlayerEvent{
 
 /// The state a player enters when using an ability (not learning one).
 /// During setup only Press works, and Press only works next to the button.
-/// Build won't start on an edge whose wall is already at the top tier, and Repair won't start on an empty edge.
-fn activation_state(ability: Ability, battle_player: &BattlePlayerContext, button_pos: GridCoord, in_setup: bool, walls: &[WallSegment]) -> PlayerState{
+/// Build won't start on an edge whose wall is already at the top tier, Repair won't start on an empty
+/// edge, and Heal won't start if there's nobody to heal and nowhere to put a ward.
+fn activation_state(ability: Ability, battle_player: &BattlePlayerContext, button_pos: GridCoord, in_setup: bool, walls: &[WallSegment], heal_available: bool) -> PlayerState{
 	if in_setup && !matches!(ability, ButtonPress){
 		return PlayerState::Standing;
 	}
@@ -1143,7 +1239,8 @@ fn activation_state(ability: Ability, battle_player: &BattlePlayerContext, butto
 		Repair => PlayerState::Standing,
 		ButtonPress if is_next_to_button(battle_player, button_pos) => PlayerState::ButtonPressing(1, tuning::seconds(tuning::PRESS_SECONDS)),
 		ButtonPress => PlayerState::Standing,
-		Heal => PlayerState::Healing(0, 25)
+		Heal if heal_available => PlayerState::Healing(1, tuning::seconds(tuning::HEAL_SECONDS)),
+		Heal => PlayerState::Standing,
 	}
 }
 
@@ -1302,7 +1399,7 @@ mod join_tests {
 		far.game_coord = GameCoord{x: 2000, y: 0};
 		battle.players.push(far);
 		for _ in 0..200{
-			battle.camera_state.follow_players(&battle.players, battle.button.pos.center());
+			battle.camera_state.follow_players(&battle.players, &battle.wards, battle.button.pos.center());
 		}
 		assert!(battle.camera_state.scale < 0.6, "scale was {}", battle.camera_state.scale);
 		assert_eq!(battle.camera_state.pos, battle.button.pos.center(), "camera stays centred on the button");
@@ -1607,7 +1704,7 @@ mod zombie_tests {
 		far.state = PlayerState::Dead(100);
 		battle.players.push(far);
 		for _ in 0..200{
-			battle.camera_state.follow_players(&battle.players, battle.button.pos.center());
+			battle.camera_state.follow_players(&battle.players, &battle.wards, battle.button.pos.center());
 		}
 		assert_eq!(battle.camera_state.pos, battle.button.pos.center());
 		assert!(battle.camera_state.scale > 1.0, "a dead player far away shouldn't zoom the camera out (scale {})", battle.camera_state.scale);
@@ -2699,10 +2796,251 @@ mod vision_tests {
 		battle.players[0].game_coord = GridCoord{x: -40, y: 0}.center();
 		let centre = battle.button.pos.center();
 		for _ in 0..300{
-			battle.camera_state.follow_players(&battle.players, centre);
+			battle.camera_state.follow_players(&battle.players, &battle.wards, centre);
 		}
 		let back_edge = GridCoord{x: -42, y: 0}.top_left().x;
 		let pixels_from_centre = ((centre.x - back_edge) as f32 * battle.camera_state.scale) as u32;
 		assert!(pixels_from_centre <= battle.camera_state.viewport.0 / 2, "the back of the 5x5 block is off screen");
+	}
+}
+
+#[cfg(test)]
+mod heal_tests {
+	use super::*;
+	use crate::game_context::Player;
+
+	/// A round in progress: keyboard player (the healer) on tile (10, 0) facing east, Heal in primary
+	fn new_game() -> (GameObject, InputManager, SoundManager){
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.state = BattleState::Live;
+		battle.button.state = ButtonState::Inactive{ticks_left: 100_000};
+		battle.spawn_cooldown = 100_000;
+		battle.players[0].game_coord = GridCoord{x: 10, y: 0}.center();
+		battle.players[0].snapped_facing_vector = Direction::East;
+		battle.players[0].ability_primary = Heal;
+		let game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), debug: DebugSettings::default() };
+		(game, InputManager::new(), SoundManager::new())
+	}
+
+	fn battle(game: &mut GameObject) -> &mut BattleContext{
+		let GameContext::Battle(battle) = &mut game.phase else { panic!("not in battle") };
+		battle
+	}
+
+	fn tick(game: &mut GameObject, input: &InputManager, sound: &mut SoundManager, times: u32){
+		for _ in 0..times{
+			BattleContext::handle_tick(game, input, sound);
+		}
+	}
+
+	fn heal_ticks() -> u32{
+		tuning::seconds(tuning::HEAL_SECONDS)
+	}
+
+	/// Hold heal for a full bar, then let go
+	fn heal_once(game: &mut GameObject, input: &mut InputManager, sound: &mut SoundManager){
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(game, input, sound, heal_ticks());
+		input.input_for_test(DeviceId::Keyboard).btn_down = false;
+		tick(game, input, sound, 1);
+	}
+
+	/// Add a teammate standing on `tile` with `health`
+	fn teammate(game: &mut GameObject, slot: usize, tile: GridCoord, health: u32) -> usize{
+		let mut player = BattlePlayerContext::new(DeviceId::Gamepad(slot as u32), slot);
+		player.game_coord = tile.center();
+		player.health.0 = health;
+		battle(game).players.push(player);
+		battle(game).players.len() - 1
+	}
+
+	fn health(game: &mut GameObject, index: usize) -> u32{
+		battle(game).players[index].health.0
+	}
+
+	#[test]
+	fn heals_every_hurt_teammate_next_to_the_healer_in_any_direction(){
+		let (mut game, mut input, mut sound) = new_game();
+		//behind (west), diagonal, and two tiles away (too far)
+		let behind = teammate(&mut game, 1, GridCoord{x: 9, y: 0}, 50);
+		let diagonal = teammate(&mut game, 2, GridCoord{x: 11, y: 1}, 90);
+		let far = teammate(&mut game, 3, GridCoord{x: 12, y: 0}, 50);
+		heal_once(&mut game, &mut input, &mut sound);
+		assert_eq!(health(&mut game, behind), 75, "facing doesn't matter");
+		assert_eq!(health(&mut game, diagonal), 100, "capped at max health");
+		assert_eq!(health(&mut game, far), 50, "two tiles away isn't next to the healer");
+		assert!(battle(&mut game).wards.is_empty(), "healing someone doesn't also plant a ward");
+	}
+
+	#[test]
+	fn a_teammate_partly_on_a_neighbouring_tile_counts(){
+		let (mut game, mut input, mut sound) = new_game();
+		let index = teammate(&mut game, 1, GridCoord{x: 12, y: 0}, 50);
+		//shifted 6 units back towards the healer: centre on tile 12, body overlapping tile 11
+		battle(&mut game).players[index].game_coord.x -= 6;
+		heal_once(&mut game, &mut input, &mut sound);
+		assert_eq!(health(&mut game, index), 75);
+	}
+
+	#[test]
+	fn the_healer_cannot_heal_themselves(){
+		let (mut game, mut input, mut sound) = new_game();
+		battle(&mut game).players[0].health.0 = 40;
+		heal_once(&mut game, &mut input, &mut sound);
+		assert_eq!(health(&mut game, 0), 40);
+		assert_eq!(battle(&mut game).wards.len(), 1, "nobody else to heal, so it planted a ward");
+	}
+
+	#[test]
+	fn dead_teammates_are_not_healed(){
+		let (mut game, mut input, mut sound) = new_game();
+		let index = teammate(&mut game, 1, GridCoord{x: 11, y: 0}, 0);
+		battle(&mut game).players[index].state = PlayerState::Dead(1_000_000);
+		heal_once(&mut game, &mut input, &mut sound);
+		assert_eq!(health(&mut game, index), 0);
+	}
+
+	#[test]
+	fn with_nobody_to_heal_a_ward_goes_on_the_healers_tile_and_lights_up_around_it(){
+		let (mut game, mut input, mut sound) = new_game();
+		heal_once(&mut game, &mut input, &mut sound);
+		let wards = battle(&mut game).wards.clone();
+		assert_eq!(wards.len(), 1);
+		assert_eq!(wards[0].pos, GridCoord{x: 10, y: 0});
+		//walk well away and face away: the ward still shows the 3x3 block around it
+		battle(&mut game).players[0].game_coord = GridCoord{x: 40, y: 0}.center();
+		let visible = battle(&mut game).get_visible_squares();
+		for dx in -1..=1{
+			for dy in -1..=1{
+				assert!(visible.contains(&GridCoord{x: 10 + dx, y: dy}));
+			}
+		}
+		assert!(!visible.contains(&GridCoord{x: 12, y: 0}), "only the 3x3 block");
+	}
+
+	#[test]
+	fn no_ward_on_the_button(){
+		let tile = GridCoord{x: 0, y: 0};
+		let (mut game, mut input, mut sound) = new_game();
+		battle(&mut game).players[0].game_coord = tile.center();
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, 1);
+		assert!(matches!(battle(&mut game).players[0].state, PlayerState::Standing), "the bar shouldn't start on {:?}", tile);
+		tick(&mut game, &input, &mut sound, heal_ticks() * 2);
+		assert!(battle(&mut game).wards.is_empty());
+	}
+
+	#[test]
+	fn no_ward_on_an_ability_tile_where_the_button_learns_instead(){
+		let (mut game, mut input, mut sound) = new_game();
+		battle(&mut game).players[0].game_coord = GridCoord{x: -1, y: -2}.center();
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, 1);
+		assert!(matches!(battle(&mut game).players[0].state, PlayerState::Learning(..)), "ability tiles teach abilities");
+		tick(&mut game, &input, &mut sound, heal_ticks() * 2);
+		assert!(battle(&mut game).wards.is_empty());
+	}
+
+	#[test]
+	fn healing_still_works_on_the_button_tile(){
+		let (mut game, mut input, mut sound) = new_game();
+		battle(&mut game).players[0].game_coord = GridCoord{x: 0, y: 0}.center();
+		let index = teammate(&mut game, 1, GridCoord{x: 1, y: 0}, 50);
+		heal_once(&mut game, &mut input, &mut sound);
+		assert_eq!(health(&mut game, index), 75);
+	}
+
+	#[test]
+	fn a_third_ward_replaces_the_healers_oldest_and_leaves_other_healers_alone(){
+		let (mut game, mut input, mut sound) = new_game();
+		battle(&mut game).wards.push(Ward::new(GridCoord{x: 30, y: 30}, 1, Color::BLUE));
+		for x in [10, 12, 14]{
+			battle(&mut game).players[0].game_coord = GridCoord{x, y: 0}.center();
+			heal_once(&mut game, &mut input, &mut sound);
+		}
+		let mine: Vec<GridCoord> = battle(&mut game).wards.iter().filter(|ward| ward.owner_slot == 0).map(|ward| ward.pos).collect();
+		assert_eq!(mine, vec![GridCoord{x: 12, y: 0}, GridCoord{x: 14, y: 0}]);
+		assert!(battle(&mut game).wards.iter().any(|ward| ward.owner_slot == 1), "another healer's ward is untouched");
+	}
+
+	#[test]
+	fn planting_on_an_existing_ward_refreshes_it_instead_of_stacking(){
+		let (mut game, mut input, mut sound) = new_game();
+		heal_once(&mut game, &mut input, &mut sound);
+		tick(&mut game, &input, &mut sound, TICK_RATE * 20);
+		let before = battle(&mut game).wards[0].ticks_left;
+		heal_once(&mut game, &mut input, &mut sound);
+		let wards = &battle(&mut game).wards;
+		assert_eq!(wards.len(), 1);
+		assert!(wards[0].ticks_left > before, "the timer was refreshed");
+	}
+
+	#[test]
+	fn wards_fade_after_45_seconds(){
+		let (mut game, mut input, mut sound) = new_game();
+		heal_once(&mut game, &mut input, &mut sound);
+		battle(&mut game).players[0].game_coord = GridCoord{x: 40, y: 0}.center();
+		tick(&mut game, &input, &mut sound, tuning::seconds(tuning::WARD_SECONDS) - 5);
+		assert_eq!(battle(&mut game).wards.len(), 1);
+		assert!(battle(&mut game).wards[0].is_fading());
+		tick(&mut game, &input, &mut sound, 10);
+		assert!(battle(&mut game).wards.is_empty());
+	}
+
+	#[test]
+	fn moving_cancels_the_heal(){
+		let (mut game, mut input, mut sound) = new_game();
+		let index = teammate(&mut game, 1, GridCoord{x: 11, y: 0}, 50);
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, heal_ticks() - 2);
+		input.input_for_test(DeviceId::Keyboard).dpad_up = true;
+		tick(&mut game, &input, &mut sound, 1);
+		input.input_for_test(DeviceId::Keyboard).dpad_up = false;
+		input.input_for_test(DeviceId::Keyboard).btn_down = false;
+		tick(&mut game, &input, &mut sound, 3);
+		assert_eq!(health(&mut game, index), 50);
+	}
+
+	#[test]
+	fn heal_does_nothing_during_setup(){
+		let (mut game, mut input, mut sound) = new_game();
+		battle(&mut game).button.state = ButtonState::NeverPressed;
+		//connect the teammate's controller, or setup removes them as disconnected
+		input.input_for_test(DeviceId::Gamepad(1));
+		let index = teammate(&mut game, 1, GridCoord{x: 11, y: 0}, 50);
+		heal_once(&mut game, &mut input, &mut sound);
+		assert_eq!(health(&mut game, index), 50);
+		assert!(battle(&mut game).wards.is_empty());
+	}
+
+	#[test]
+	fn losing_clears_the_wards(){
+		let (mut game, mut input, mut sound) = new_game();
+		heal_once(&mut game, &mut input, &mut sound);
+		battle(&mut game).reset_after_loss();
+		assert!(battle(&mut game).wards.is_empty());
+	}
+
+	#[test]
+	fn the_camera_keeps_wards_and_what_they_reveal_on_screen(){
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		//the player stays by the button; a ward far to the west
+		let ward_tile = GridCoord{x: -40, y: 0};
+		battle.wards.push(Ward::new(ward_tile, 0, Color::RED));
+		let centre = battle.button.pos.center();
+		for _ in 0..300{
+			battle.camera_state.follow_players(&battle.players, &battle.wards, centre);
+		}
+		let zoomed_out = battle.camera_state.scale;
+		let far_edge = ward_tile.offset((-tuning::WARD_SIGHT_RADIUS, 0)).top_left().x;
+		let pixels_from_centre = ((centre.x - far_edge) as f32 * zoomed_out) as u32;
+		assert!(pixels_from_centre <= battle.camera_state.viewport.0 / 2, "the ward's block is off screen");
+
+		//once the ward fades, the camera comes back in
+		battle.wards.clear();
+		for _ in 0..300{
+			battle.camera_state.follow_players(&battle.players, &battle.wards, centre);
+		}
+		assert!(battle.camera_state.scale > 1.0, "back to full zoom (was {} with the ward)", zoomed_out);
 	}
 }

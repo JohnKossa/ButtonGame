@@ -7,7 +7,7 @@ A top-down, grid-based co-op survival game. A team defends a button in the centr
 ## Design pillars
 
 1. **The button is essential and mostly worthless.** Carrying Press keeps the team alive but costs the carrier half their usefulness. Every team has to decide who pays that cost, or gamble that nobody needs to.
-2. **Specialise, then depend on each other.** Most abilities come in primary/support pairs (Ranged + Vision, Melee + Armor, Build + Repair). Players can cover their own weaknesses or lean on teammates to cover them, for example an archer relying on a spotter.
+2. **Specialise, then depend on each other.** Most abilities come in primary/support pairs (Ranged + Vision, Melee + Armor, Build + Repair), and Heal supports the whole team, spotting for archers with its wards. Players can cover their own weaknesses or lean on teammates to cover them, for example an archer relying on a spotter.
 3. **Build for sightlines, not just safety.** Walls block zombies and vision alike. A fully walled base is blind and, once zombies start chewing, fragile. Windows and doors let builders trade protection for sight and access.
 
 ---
@@ -64,7 +64,7 @@ A top-down, grid-based co-op survival game. A team defends a button in the centr
 | Vision | Passive | Ranged | Extends sight range and near sight. |
 | Build | Active | Repair | Place walls and upgrade their durability. |
 | Repair | Active | Build | Repair walls; add windows and doors, and toggle between them. |
-| Heal | Active | — | Heals players touching the tile in front of you. |
+| Heal | Active | (spots for Ranged) | Heals teammates next to you; otherwise plants a ward that extends the team's sight. |
 
 Unless stated otherwise, active abilities that use a progress bar require standing still and facing the same way until it fills. Moving or turning cancels the action, with no partial progress.
 
@@ -129,7 +129,24 @@ Uses a progress bar, like Build, on the edge the player is facing. It won't star
 Doors let a team seal in the button without walling themselves out of it. Since zombies can't path through doors, a fully sealed base still makes zombies attack walls.
 
 ### Heal
-Restores health to every player touching the tile in front of the healer, including players only partly on that tile. Zombies are never healed. Uses a short progress bar.
+The team's support player: keeps teammates alive and, when nobody needs healing, extends the team's sight with wards. It isn't half of a pair, but it naturally partners archers, who need someone to spot for them. Like Repair, what it does depends on the situation:
+
+| Situation | Result |
+|---|---|
+| A hurt teammate is next to the healer | Heals every hurt teammate next to the healer. |
+| Nobody next to the healer needs healing | Plants a **ward** on the healer's own tile, unless that's the button's tile (then the bar doesn't start). On an ability tile the button learns that ability instead, as always. |
+
+- **Omni-directional:** "next to" means touching any tile in the 3×3 block around the healer, including players only partly on one. The healer doesn't have to face anyone.
+- The healer can't heal themselves.
+- Zombies are never healed.
+- Uses a short progress bar. Moving cancels it, as with other bars.
+
+**Wards:**
+- A ward gives the whole team sight of the 3×3 block around it. Walls and doors cut off tiles behind them, like near sight; windows don't.
+- A ward fades after 45 seconds, showing visibly when it's close to running out.
+- Each healer can have 2 wards at once. Planting a third removes their oldest.
+- Planting on a tile that already has a ward replaces it, refreshing its 45 seconds, rather than stacking a second ward.
+- Zombies ignore wards.
 
 ---
 
@@ -181,7 +198,7 @@ After the round starts, a device that isn't controlling anyone can hold Start to
 
 ## Camera (local co-op)
 
-All players share one screen; it never splits. The camera stays centred on the button and only zooms: out only as far as it needs to so that every player and their full vision cone are on screen, and no further. Keeping the centre fixed stops the world sliding around as players move. The game keeps players fairly close to the button, so the zoom should stay manageable.
+All players share one screen; it never splits. The camera stays centred on the button and only zooms: out only as far as it needs to so that everything the team can see is on screen (every living player with their full sight, and every ward with the area it reveals), and no further. Keeping the centre fixed stops the world sliding around as players move. The game keeps players fairly close to the button, so the zoom should stay manageable.
 
 ---
 
@@ -211,7 +228,8 @@ Numbers the design or code already commits to. Everything marked *TBD* needs a v
 | Tile size | 20 world units |
 | Build bar | 1.5 s (placeholder) |
 | Repair bar | 1.5 s, restoring 50 health (placeholder) |
-| Heal bar length | *TBD* |
+| Heal bar length and amount healed | 1 s, 25 health to each hurt teammate next to the healer (placeholder) |
+| Ward size, duration, limit | 3×3 block, 45 s, 2 per healer |
 | Wall max health by tier (1 / 2 / 3) | 100 / 200 / 300 (placeholder) |
 | Ranged range | 14 tiles (placeholder) |
 | Ranged damage and recovery | 100 per hit (one shot kills a zombie), 0.6 s recovery after each shot (placeholder) |

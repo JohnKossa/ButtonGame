@@ -103,3 +103,14 @@ pub const AIMING_SPEED_FACTOR: f32 = 0.5;
 /// Near sight: tiles in every direction around the player that they always see (unless a wall
 /// is in the way). 1 = the 3x3 block, 2 = the 5x5 block. Normal, and with Vision.
 pub const NEAR_SIGHT_RADIUS: (u8, u8) = (1, 2);
+
+/// Heal: bar length, and health restored to each hurt teammate next to the healer
+pub const HEAL_SECONDS: f32 = 1.0;
+pub const HEAL_AMOUNT: u32 = 25;
+
+/// Wards (planted by Heal when nobody needs healing): sight radius around the ward (1 = 3x3),
+/// how long they last, how many each healer can have, and when they start blinking
+pub const WARD_SIGHT_RADIUS: i32 = 1;
+pub const WARD_SECONDS: f32 = 45.0;
+pub const WARDS_PER_HEALER: usize = 2;
+pub const WARD_WARNING_SECONDS: f32 = 10.0;

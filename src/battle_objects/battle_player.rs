@@ -166,7 +166,7 @@ impl BattlePlayerContext{
 		]
 	}
 
-	const fn width() -> u32{
+	pub(crate) const fn width() -> u32{
 		16
 	}
 

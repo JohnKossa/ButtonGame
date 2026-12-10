@@ -1,5 +1,7 @@
 use crate::battle_objects::battle_player::BattlePlayerContext;
 use crate::battle_objects::coordinates::{GameCoord, GridCoord};
+use crate::battle_objects::ward::Ward;
+use crate::tuning;
 use crate::utils::render_utils::ui_scale;
 use crate::INITIAL_WINDOW_SIZE;
 
@@ -38,23 +40,34 @@ impl CameraState{
 	}
 
 	/// Shared couch co-op camera: stays centred on the button and only zooms, out as far as
-	/// needed to fit every player and their full sight cone. Keeping the centre fixed stops
-	/// the whole world sliding around as players move.
+	/// needed to fit everything the team can see: every living player with their full sight,
+	/// and every ward with the block it reveals. Keeping the centre fixed stops the whole world
+	/// sliding around as players move.
 	/// Dead players are ignored, so they don't stretch the view while waiting to respawn.
-	pub fn follow_players(&mut self, players: &[BattlePlayerContext], centre: GameCoord){
+	pub fn follow_players(&mut self, players: &[BattlePlayerContext], wards: &[Ward], centre: GameCoord){
 		self.pos = centre;
-		if !players.iter().any(|player| player.is_alive()){
+		let tile = GridCoord::grid_size();
+		let player_points = players.iter()
+			.filter(|player| player.is_alive())
+			.flat_map(|player| std::iter::once(player.game_coord).chain(player.sight_extent()));
+		let ward_reach = tuning::WARD_SIGHT_RADIUS * tile;
+		let ward_points = wards.iter().flat_map(|ward| {
+			let c = ward.pos.center();
+			[
+				GameCoord{x: c.x - ward_reach, y: c.y - ward_reach},
+				GameCoord{x: c.x + ward_reach, y: c.y + ward_reach},
+			]
+		});
+		let points: Vec<GameCoord> = player_points.chain(ward_points).collect();
+		if points.is_empty(){
 			return;
 		}
-		let margin = GridCoord::grid_size();
+		let margin = tile;
 		//furthest anything needs to be shown from the centre, horizontally and vertically
 		let (mut reach_x, mut reach_y) = (margin, margin);
-		for player in players.iter().filter(|player| player.is_alive()){
-			let points = std::iter::once(player.game_coord).chain(player.sight_extent());
-			for point in points{
-				reach_x = reach_x.max((point.x - centre.x).abs() + margin);
-				reach_y = reach_y.max((point.y - centre.y).abs() + margin);
-			}
+		for point in points{
+			reach_x = reach_x.max((point.x - centre.x).abs() + margin);
+			reach_y = reach_y.max((point.y - centre.y).abs() + margin);
 		}
 		//the centre is fixed, so each reach has to fit in half the window
 		let fit_scale = (self.viewport.0 as f32 / 2.0 / reach_x as f32)
@@ -72,7 +85,7 @@ mod tests{
 
 	fn settle(camera: &mut CameraState, players: &[BattlePlayerContext]){
 		for _ in 0..300{
-			camera.follow_players(players, GameCoord{x: 0, y: 0});
+			camera.follow_players(players, &[], GameCoord{x: 0, y: 0});
 		}
 	}
 
