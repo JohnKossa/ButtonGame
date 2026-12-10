@@ -55,7 +55,13 @@ pub struct BattleContext{
 	/// How long the previous round lasted, shown during setup after a loss
 	pub last_survival_ticks: Option<u32>,
 	pub rng: Rng,
-	/// Ticks until the next zombie cluster may spawn
+	/// Ticks until the next wave starts
+	pub next_wave_ticks: u32,
+	/// Waves started this round (the one coming next is wave_number + 1)
+	pub wave_number: u32,
+	/// Zombies in the current wave still to come out
+	pub wave_remaining: u32,
+	/// Ticks until the wave's next cluster may spawn
 	pub spawn_cooldown: u32,
 	pub camera_state: CameraState,
 	pub button: Button,
@@ -79,6 +85,9 @@ impl BattleContext{
 			survival_ticks: 0,
 			last_survival_ticks: None,
 			rng: Rng::from_time(),
+			next_wave_ticks: tuning::seconds(tuning::FIRST_WAVE_SECONDS),
+			wave_number: 0,
+			wave_remaining: 0,
 			spawn_cooldown: 0,
 			players: vec![BattlePlayerContext::new(player_device, 0)],
 			join_holds,
@@ -155,6 +164,9 @@ impl BattleContext{
 		self.button.reset();
 		//anyone holding Start right now must release it before it counts as a join/leave
 		self.join_holds.clear();
+		self.next_wave_ticks = tuning::seconds(tuning::FIRST_WAVE_SECONDS);
+		self.wave_number = 0;
+		self.wave_remaining = 0;
 		self.spawn_cooldown = 0;
 		for player in &mut self.players{
 			//also brings dead players back
@@ -242,17 +254,28 @@ impl BattleContext{
 	}
 
 	/// While the field is below its target, spawn a cluster at a random point on the ring
+	/// Runs the wave schedule: each wave starts on time whether or not the last is dead, and
+	/// comes out as clusters at random points round the spawn ring.
 	pub fn spawn_zombies(&mut self, difficulty: f32){
+		if self.next_wave_ticks > 0{
+			self.next_wave_ticks -= 1;
+		}else{
+			self.wave_number += 1;
+			self.wave_remaining += tuning::wave_size(difficulty, self.players.len());
+			let (min, max) = tuning::wave_interval_range_ticks(difficulty);
+			self.next_wave_ticks = self.rng.range(min, max);
+		}
 		if self.spawn_cooldown > 0{
 			self.spawn_cooldown -= 1;
 			return;
 		}
-		let target = tuning::zombies_on_field(difficulty);
-		if self.enemies.len() >= target{
+		let cap = tuning::max_zombies(self.players.len());
+		if self.wave_remaining == 0 || self.enemies.len() >= cap{
 			return;
 		}
 		let (min, max) = tuning::SPAWN_CLUSTER_SIZE;
-		let cluster_size = self.rng.range(min, max).min((target - self.enemies.len()) as u32);
+		let cluster_size = self.rng.range(min, max).min(self.wave_remaining).min((cap - self.enemies.len()) as u32);
+		self.wave_remaining -= cluster_size;
 		let radius = self.spawn_ring_radius_tiles();
 		let angle = (self.rng.range(0, 3599) as f32 / 10.0).to_radians();
 		let centre = (
@@ -267,7 +290,7 @@ impl BattleContext{
 			};
 			self.enemies.push(Enemy::new(tile.center()));
 		}
-		self.spawn_cooldown = tuning::seconds(tuning::SPAWN_INTERVAL_SECONDS);
+		self.spawn_cooldown = tuning::seconds(tuning::WAVE_CLUSTER_SECONDS);
 	}
 
 	/// Zombies hit the nearest living player in reach (no damage in god mode). A zombie that has reached a wall it
@@ -971,6 +994,10 @@ fn render_button_status(canvas: &mut WindowCanvas, ctx: &BattleContext, canvas_s
 			centred_line(&format!("PRESS THE BUTTON! {}", seconds_left), Color::RED, 48, 80);
 		},
 	}
+	if let Some((text, incoming)) = wave_status(ctx){
+		let color = if incoming { Color::RGB(255, 140, 0) } else { Color::RGB(200, 200, 200) };
+		centred_line(&text, color, 30, 118);
+	}
 	//debug warnings stack up from the bottom-right corner
 	let mut labels = Vec::new();
 	if !debug.fog_of_war{
@@ -987,6 +1014,18 @@ fn render_button_status(canvas: &mut WindowCanvas, ctx: &BattleContext, canvas_s
 		let y = canvas_size.1 as i32 - (h as i32 + (10.0 * ui) as i32) * (row as i32 + 1);
 		let rect = Rect::new(canvas_size.0 as i32 - w as i32 - (10.0 * ui) as i32, y, w, h);
 		render_text(canvas, &ttf_context, label, font_size, Color::MAGENTA, rect);
+	}
+}
+
+/// The wave line above the round timer, and whether a wave is coming out right now.
+/// None during setup.
+fn wave_status(ctx: &BattleContext) -> Option<(String, bool)>{
+	if ctx.in_setup(){
+		None
+	}else if ctx.wave_remaining > 0{
+		Some((format!("Wave {} incoming!", ctx.wave_number), true))
+	}else{
+		Some((format!("Wave {} in {}", ctx.wave_number + 1, format_ticks(ctx.next_wave_ticks + TICK_RATE - 1)), false))
 	}
 }
 
@@ -1605,9 +1644,15 @@ mod zombie_tests {
 		assert!(battle.enemies.is_empty());
 	}
 
+	/// Start a wave right now
+	fn wave_due(mut battle: BattleContext) -> BattleContext{
+		battle.next_wave_ticks = 0;
+		battle
+	}
+
 	#[test]
 	fn clusters_spawn_on_the_ring_8_tiles_out_with_no_walls(){
-		let mut battle = round_in_progress();
+		let mut battle = wave_due(round_in_progress());
 		battle.spawn_zombies(0.0);
 		let (min, max) = tuning::SPAWN_CLUSTER_SIZE;
 		assert!(battle.enemies.len() as u32 >= min && battle.enemies.len() as u32 <= max);
@@ -1619,29 +1664,117 @@ mod zombie_tests {
 
 	#[test]
 	fn ring_moves_out_past_the_furthest_wall(){
-		let mut battle = round_in_progress();
+		let mut battle = wave_due(round_in_progress());
 		let far_tile = GridCoord{x: 6, y: 0};
 		battle.walls.push(WallSegment::new((far_tile.top_right(), far_tile.bottom_right())));
 		let radius = battle.spawn_ring_radius_tiles();
 		assert!(radius > 14.0 && radius < 15.0, "radius was {}", radius);
 		battle.spawn_zombies(0.0);
+		assert!(!battle.enemies.is_empty());
 		for enemy in &battle.enemies{
 			let d = distance_from_button_tiles(&battle, enemy);
 			assert!(d > radius - 2.0 && d < radius + 2.0, "spawned {} tiles out, ring {}", d, radius);
 		}
 	}
 
+	/// Run the spawner for `seconds` at a fixed difficulty, recording each tick's zombie count
+	fn run_spawner(battle: &mut BattleContext, difficulty: f32, seconds: u32) -> Vec<usize>{
+		(0..TICK_RATE * seconds).map(|_| { battle.spawn_zombies(difficulty); battle.enemies.len() }).collect()
+	}
+
 	#[test]
-	fn field_fills_to_its_target_and_no_further(){
+	fn the_first_wave_waits_for_the_builders_head_start(){
 		let mut battle = round_in_progress();
-		for _ in 0..TICK_RATE * 60{
+		let counts = run_spawner(&mut battle, 0.0, tuning::FIRST_WAVE_SECONDS as u32 + 10);
+		let first_spawn = counts.iter().position(|&n| n > 0).expect("the first wave came");
+		assert_eq!(first_spawn as u32, tuning::seconds(tuning::FIRST_WAVE_SECONDS));
+		assert_eq!(battle.wave_number, 1);
+		assert_eq!(battle.wave_remaining, 0, "the whole wave is out within 10 seconds");
+		assert_eq!(battle.enemies.len() as u32, tuning::wave_size(0.0, 1));
+	}
+
+	#[test]
+	fn waves_scale_linearly_with_joined_players(){
+		assert_eq!(tuning::wave_size(0.0, 3), 3 * tuning::wave_size(0.0, 1));
+		assert_eq!(tuning::wave_size(1.0, 4), 4 * tuning::wave_size(1.0, 1));
+		assert!(tuning::wave_size(1.0, 1) > tuning::wave_size(0.0, 1), "waves grow with difficulty");
+
+		let mut battle = wave_due(round_in_progress());
+		for slot in 1..3{
+			battle.players.push(BattlePlayerContext::new(DeviceId::Gamepad(slot as u32), slot));
+		}
+		run_spawner(&mut battle, 0.0, 10);
+		assert_eq!(battle.enemies.len() as u32, tuning::wave_size(0.0, 3));
+	}
+
+	#[test]
+	fn waves_come_on_schedule_with_quiet_breaks_between_even_if_zombies_are_left(){
+		let mut battle = wave_due(round_in_progress());
+		let mut starts = Vec::new();
+		let mut counts = Vec::new();
+		for tick in 0..TICK_RATE * 200{
+			let wave_before = battle.wave_number;
 			battle.spawn_zombies(0.0);
+			if battle.wave_number > wave_before{
+				starts.push(tick as usize);
+			}
+			counts.push(battle.enemies.len());
 		}
-		assert_eq!(battle.enemies.len(), tuning::zombies_on_field(0.0));
-		for _ in 0..TICK_RATE * 120{
-			battle.spawn_zombies(1.0);
+		//nobody kills anything, yet the waves keep coming
+		assert!(starts.len() >= 3, "three waves in 200 s, leftovers or not: {:?}", starts);
+		assert_eq!(*counts.last().unwrap() as u32, starts.len() as u32 * tuning::wave_size(0.0, 1));
+		let (min, max) = tuning::wave_interval_range_ticks(0.0);
+		for pair in starts.windows(2){
+			let gap = (pair[1] - pair[0]) as u32;
+			assert!(gap >= min && gap <= max + 1, "waves {} ticks apart, expected {}..={}", gap, min, max);
 		}
-		assert_eq!(battle.enemies.len(), tuning::zombies_on_field(1.0));
+		//a wave is all out within 10 seconds, then nothing spawns until the next
+		let quiet = &counts[starts[0] + tuning::seconds(10.0) as usize..starts[1]];
+		assert!(quiet.windows(2).all(|w| w[0] == w[1]), "a break between waves");
+	}
+
+	#[test]
+	fn the_wave_schedule_varies(){
+		let gaps: HashSet<u32> = (0..20).map(|seed| {
+			let mut battle = wave_due(round_in_progress());
+			battle.rng = Rng::new(seed + 1);
+			battle.spawn_zombies(0.0);
+			battle.next_wave_ticks
+		}).collect();
+		assert!(gaps.len() > 5, "random delay added to the schedule: {:?}", gaps);
+	}
+
+	#[test]
+	fn the_field_never_passes_its_cap(){
+		let mut battle = round_in_progress();
+		battle.wave_remaining = 1_000;
+		battle.next_wave_ticks = 1_000_000;
+		let counts = run_spawner(&mut battle, 1.0, 300);
+		assert_eq!(*counts.iter().max().unwrap(), tuning::max_zombies(1));
+		battle.enemies.truncate(10);
+		run_spawner(&mut battle, 1.0, 30);
+		assert_eq!(battle.enemies.len(), tuning::max_zombies(1), "the rest of the wave comes out as zombies die");
+	}
+
+	#[test]
+	fn the_hud_counts_down_to_the_next_wave(){
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		assert_eq!(wave_status(&battle), None, "nothing in setup");
+		battle.button.state = ButtonState::Inactive{ticks_left: 100_000};
+		battle.next_wave_ticks = tuning::seconds(12.0);
+		assert_eq!(wave_status(&battle), Some(("Wave 1 in 0:12".to_string(), false)));
+		battle.wave_number = 1;
+		battle.wave_remaining = 3;
+		assert_eq!(wave_status(&battle), Some(("Wave 1 incoming!".to_string(), true)));
+	}
+
+	#[test]
+	fn a_loss_resets_the_wave_schedule(){
+		let mut battle = wave_due(round_in_progress());
+		run_spawner(&mut battle, 0.0, 5);
+		battle.reset_after_loss();
+		assert_eq!((battle.wave_number, battle.wave_remaining), (0, 0));
+		assert_eq!(battle.next_wave_ticks, tuning::seconds(tuning::FIRST_WAVE_SECONDS));
 	}
 
 	#[test]

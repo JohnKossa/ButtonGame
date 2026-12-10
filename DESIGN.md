@@ -17,7 +17,7 @@ A top-down, grid-based co-op survival game. A team defends a button in the centr
 1. **Setup.** The player who pressed Start on the title screen spawns next to the button. Anyone else can join at any time during setup by pressing Start on their own device (see [Joining](#joining)). Players walk around and pick abilities freely, with no swap cooldown. No abilities can be used except Press.
 2. **Start.** The first press of the button starts the round and the survival timer.
 3. **Survive.** Zombies spawn at the edge of the map and close in. The button activates at random intervals; someone must press it before its countdown ends.
-4. **Ramp.** Over time, more zombies are on the field at once, and the button activates more often with shorter countdowns.
+4. **Ramp.** Over time, waves get bigger and come closer together, and the button activates more often with shorter countdowns.
 5. **Lose.** The round ends when an active button's countdown reaches zero. Score is time survived.
 6. **Reset.** All zombies and walls disappear, every player is moved back around the button, the survival time is shown on screen, and the game returns to setup. Players stay joined, so the team can go again straight away.
 
@@ -153,7 +153,9 @@ The team's support player: keeps teammates alive and, when nobody needs healing,
 
 ## Enemies (zombies)
 
-- Spawn in clusters around a ring centred on the button. The ring's radius is the distance from the button to the furthest wall, plus 8 tiles (just 8 tiles when there are no walls), so zombies always appear outside the base. The number on the field at once increases over the round.
+- Spawn in clusters around a ring centred on the button. The ring's radius is the distance from the button to the furthest wall, plus 8 tiles (just 8 tiles when there are no walls), so zombies always appear outside the base.
+- **Waves:** zombies come in waves on a schedule, giving builders down time between them. The first wave arrives 30 seconds after the button is first pressed. After that, each wave starts a set time after the previous one plus a random extra delay, so no two rounds keep quite the same rhythm. The schedule doesn't wait for a wave to be cleared: leftovers stay, and a team that can't keep up gets swamped. A wave comes out over a few seconds as clusters at random points all round the ring. The HUD counts down to the next wave.
+- **Wave size** scales linearly with the number of players who joined (fixed for the round, so deaths and disconnects don't shrink it), and grows with difficulty. A safety cap limits how many zombies can be alive at once; while at the cap, the rest of a wave waits to come out.
 - **Default target:** pathfind (A*) to the button.
 - **Aggro:** if a player comes within a detection radius, switch target to that player.
 - **Blocked:** if pathfinding fails (the button is fully enclosed, or a zombie is stuck behind others in a choke point), attack the nearest wall until it breaks.
@@ -239,8 +241,11 @@ Numbers the design or code already commits to. Everything marked *TBD* needs a v
 | Zombie spawn ring radius | furthest wall + 8 tiles |
 | Player / zombie / wall health and damage | 100 health each, zombie attack 12 (code defaults) |
 | Zombie speed, detection radius | *TBD* |
-| Zombies on field (start → max) and ramp rate | 4 → 30 over the 10 min difficulty ramp (placeholder) |
-| Zombie spawn clusters | 2–4 zombies, at most one cluster every 4 s (placeholder) |
+| First wave | 30 s after the first press (placeholder) |
+| Wave interval (start → full difficulty) | 60 → 40 s between wave starts, plus a random 0–15 s (placeholder) |
+| Wave size | 4 → 12 zombies per joined player (placeholder) |
+| Zombies alive at once (cap) | 25 per joined player (placeholder) |
+| Zombie spawn clusters | 2–4 zombies, one cluster per second until the wave is out (placeholder) |
 | Zombie attack | 12 damage once per second, reach 1 tile (placeholder) |
 | Melee | 50 damage per zombie hit (2 hits to kill), 0.4 s recovery after each swing (placeholder) |
 

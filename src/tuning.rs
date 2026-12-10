@@ -56,14 +56,35 @@ pub const ZOMBIE_REACH_TILES: f32 = 1.0;
 
 /// Zombies spawn on a ring around the button: furthest wall + this many tiles
 pub const SPAWN_RING_PADDING_TILES: f32 = 8.0;
-/// At most one cluster spawns this often while the field is below its target
-pub const SPAWN_INTERVAL_SECONDS: f32 = 4.0;
+/// Zombies come in waves on a schedule, whether or not the last wave is dead.
+/// The first wave arrives this long after the button is first pressed, giving builders a head start.
+pub const FIRST_WAVE_SECONDS: f32 = 30.0;
+/// Time from one wave's start to the next, at the start of a round and at full difficulty,
+/// plus a random extra of up to WAVE_JITTER_SECONDS so the schedule varies
+pub const WAVE_INTERVAL_SECONDS: (f32, f32) = (60.0, 40.0);
+pub const WAVE_JITTER_SECONDS: f32 = 15.0;
+/// Zombies per wave for each joined player, at the start of a round and at full difficulty
+pub const WAVE_ZOMBIES_PER_PLAYER: (f32, f32) = (4.0, 12.0);
+/// A wave arrives as clusters, all round the ring, one cluster this often until it's all out
+pub const WAVE_CLUSTER_SECONDS: f32 = 1.0;
 pub const SPAWN_CLUSTER_SIZE: (u32, u32) = (2, 4);
-/// Zombies on the field at once, at the start of a round and at full difficulty
-pub const ZOMBIES_ON_FIELD: (f32, f32) = (4.0, 30.0);
+/// Safety cap on zombies alive at once, per joined player. While at the cap, the rest of a
+/// wave waits to come out.
+pub const MAX_ZOMBIES_PER_PLAYER: usize = 25;
 
-pub fn zombies_on_field(difficulty: f32) -> usize{
-	lerp(ZOMBIES_ON_FIELD.0, ZOMBIES_ON_FIELD.1, difficulty).round() as usize
+/// How many zombies the next wave brings, scaling linearly with the number of joined players
+pub fn wave_size(difficulty: f32, players: usize) -> u32{
+	(lerp(WAVE_ZOMBIES_PER_PLAYER.0, WAVE_ZOMBIES_PER_PLAYER.1, difficulty) * players.max(1) as f32).round() as u32
+}
+
+/// (min, max) ticks from one wave's start to the next
+pub fn wave_interval_range_ticks(difficulty: f32) -> (u32, u32){
+	let base = lerp(WAVE_INTERVAL_SECONDS.0, WAVE_INTERVAL_SECONDS.1, difficulty);
+	(seconds(base), seconds(base + WAVE_JITTER_SECONDS))
+}
+
+pub fn max_zombies(players: usize) -> usize{
+	MAX_ZOMBIES_PER_PLAYER * players.max(1)
 }
 
 /// Melee: damage to each zombie hit, and how long the player is stuck recovering after a swing
