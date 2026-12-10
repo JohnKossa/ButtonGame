@@ -322,11 +322,28 @@ impl BattleContext{
 		walls.retain(|wall| wall.health.0 > 0);
 	}
 
-	/// Shared fog of war: every square any living player or ward can see
+	/// Shared fog of war: every square any living player or ward can see, plus the home area
 	pub fn get_visible_squares(&self) -> HashSet<GridCoord>{
 		let from_players = self.players.iter().filter(|player| player.is_alive()).flat_map(|player| self.visible_squares_for(player));
 		let from_wards = self.wards.iter().flat_map(|ward| self.visible_squares_around(ward.pos, tuning::WARD_SIGHT_RADIUS));
-		from_players.chain(from_wards).collect()
+		from_players.chain(from_wards).chain(self.home_squares()).collect()
+	}
+
+	/// The home area: the button, the ability tiles around it, and every tile within
+	/// `HOME_SIGHT_MARGIN` of any of them (diagonals included). Always visible to the team, walls or
+	/// not, so players waiting to respawn can see what's gathering there.
+	pub fn home_squares(&self) -> Vec<GridCoord>{
+		let m = tuning::HOME_SIGHT_MARGIN;
+		let centres = std::iter::once(self.button.pos).chain(self.ability_plots.iter().map(|plot| plot.pos));
+		let mut squares = HashSet::new();
+		for centre in centres{
+			for dx in -m..=m{
+				for dy in -m..=m{
+					squares.insert(centre.offset((dx, dy)));
+				}
+			}
+		}
+		squares.into_iter().collect()
 	}
 
 	/// Every tile within `radius` of `centre` (a square block), checked from the centre tile.
@@ -1665,7 +1682,7 @@ mod zombie_tests {
 		battle.enemies.push(Enemy::new(battle.players[0].game_coord));
 		battle.zombie_attacks(false);
 		assert!(!battle.players[0].is_alive());
-		assert!(battle.get_visible_squares().is_empty(), "dead players don't see");
+		assert!(!battle.get_visible_squares().contains(&GridCoord{x: 5, y: 5}), "dead players don't see");
 		//keep zombies away from the spawn tile: with nobody alive they'd head for the button,
 		//right next to it, and hit the player the moment they respawn
 		battle.enemies[0].behavior = EnemyBehavior::Waiting(1_000_000);
@@ -1969,12 +1986,46 @@ mod fog_tests {
 	}
 
 	#[test]
-	fn nothing_is_visible_while_everyone_is_dead(){
+	fn only_the_home_area_is_visible_while_everyone_is_dead(){
 		let mut battle = BattleContext::new(DeviceId::Keyboard);
-		battle.enemies.push(Enemy::new(GridCoord{x: 2, y: -1}.center()));
+		battle.enemies.push(Enemy::new(GridCoord{x: 4, y: -1}.center()));
 		battle.players[0].state = PlayerState::Dead(100);
 		let visible = battle.get_visible_squares();
-		assert!(visible_enemies(&battle, &visible, true).is_empty());
+		let home: HashSet<GridCoord> = battle.home_squares().into_iter().collect();
+		assert_eq!(visible, home);
+		assert!(visible_enemies(&battle, &visible, true).is_empty(), "zombies outside the home area stay hidden");
+	}
+
+	#[test]
+	fn the_home_area_covers_the_button_ability_tiles_and_their_neighbours_but_not_the_corners(){
+		let battle = BattleContext::new(DeviceId::Keyboard);
+		let home = battle.home_squares();
+		for plot in &battle.ability_plots{
+			for dx in -1..=1{
+				for dy in -1..=1{
+					let tile = plot.pos.offset((dx, dy));
+					assert!(home.contains(&tile), "{:?}, next to {:?}, isn't in the home area", tile, plot.pos);
+				}
+			}
+		}
+		assert!(home.contains(&battle.button.pos));
+		assert_eq!(home.len(), 45, "a 7x7 block without its 4 corners");
+		assert!(!home.contains(&battle.button.pos.offset((3, 3))));
+		assert!(!home.contains(&battle.button.pos.offset((4, 0))));
+	}
+
+	#[test]
+	fn zombies_by_the_button_are_seen_even_with_everyone_dead_and_walls_in_the_way(){
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.players[0].state = PlayerState::Dead(100);
+		//box the zombie's tile in on every side
+		let tile = GridCoord{x: 1, y: 1};
+		for edge in [(tile.top_left(), tile.top_right()), (tile.top_right(), tile.bottom_right()), (tile.bottom_left(), tile.bottom_right()), (tile.top_left(), tile.bottom_left())]{
+			battle.walls.push(WallSegment::new(edge));
+		}
+		battle.enemies.push(Enemy::new(GridCoord{x: 1, y: 1}.center()));
+		let visible = battle.get_visible_squares();
+		assert_eq!(visible_enemies(&battle, &visible, true).len(), 1);
 	}
 }
 

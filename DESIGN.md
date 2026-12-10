@@ -46,6 +46,7 @@ A top-down, grid-based co-op survival game. A team defends a button in the centr
 
 - The world is an unbounded square grid. Grid-snapped rules: walls sit on tile edges, and attacks, heals and targeting work on whole tiles.
 - **Shared fog of war:** the whole team sees whatever any player can see. A tile that no one can see is hidden, and enemies in it can't be targeted.
+- **The home area is always visible:** the button, the ring of ability tiles around it, and every tile touching them (a 7×7 block without its corners) are never fogged, even through walls and even with the whole team dead. Players waiting to respawn can see zombies gathering at the button instead of walking into them blind.
 - **Each player's sight has two parts:**
   - **Near sight:** the 3×3 block of tiles centred on the player. Tiles in it that a wall cuts off stay hidden.
   - **Ray sight:** rays cast in a 45° cone centred on the player's facing direction, from a point slightly in front of the player's tile, reaching up to 5 tiles. Walls and doors stop rays; windows let them through.
@@ -230,6 +231,7 @@ Numbers the design or code already commits to. Everything marked *TBD* needs a v
 | Repair bar | 1.5 s, restoring 50 health (placeholder) |
 | Heal bar length and amount healed | 1 s, 25 health to each hurt teammate next to the healer (placeholder) |
 | Ward size, duration, limit | 3×3 block, 45 s, 2 per healer |
+| Always-visible home area | Button and ability tiles plus 1 tile round them (7×7, corners cut) |
 | Wall max health by tier (1 / 2 / 3) | 100 / 200 / 300 (placeholder) |
 | Ranged range | 14 tiles (placeholder) |
 | Ranged damage and recovery | 100 per hit (one shot kills a zombie), 0.6 s recovery after each shot (placeholder) |

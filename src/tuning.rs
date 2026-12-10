@@ -111,6 +111,9 @@ pub const HEAL_AMOUNT: u32 = 25;
 /// Wards (planted by Heal when nobody needs healing): sight radius around the ward (1 = 3x3),
 /// how long they last, how many each healer can have, and when they start blinking
 pub const WARD_SIGHT_RADIUS: i32 = 1;
+/// The home area that is always visible: the button and ability tiles plus this many tiles round
+/// each of them (a 7x7 block round the button with its corners cut)
+pub const HOME_SIGHT_MARGIN: i32 = 1;
 pub const WARD_SECONDS: f32 = 45.0;
 pub const WARDS_PER_HEALER: usize = 2;
 pub const WARD_WARNING_SECONDS: f32 = 10.0;
