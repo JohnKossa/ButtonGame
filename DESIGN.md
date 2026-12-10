@@ -203,6 +203,24 @@ After the round starts, a device that isn't controlling anyone can hold Start to
 
 All players share one screen; it never splits. The camera stays centred on the button and only zooms: out only as far as it needs to so that everything the team can see is on screen (every living player with their full sight, and every ward with the area it reveals), and no further. Keeping the centre fixed stops the world sliding around as players move. The game keeps players fairly close to the button, so the zoom should stay manageable.
 
+## Sound
+
+Sound effects are synthesised by `tools/make_sounds.rs` (`cargo run --example make_sounds`), so they carry no licence restrictions. Each plays when its action completes:
+
+| Event | Sound |
+|---|---|
+| Bow released | Quick "fwip" whoosh |
+| New wall built | Solid thunk |
+| Wall upgraded | Heavier thunk and a metal clank |
+| Damage repaired | Three hammer taps |
+| Turned into a window | Glassy clinks |
+| Turned into a door | Creaking hinge and latch |
+| Teammate healed | Rising chime |
+| Ward planted | Magical hum with sparkles |
+| Zombie attacks (a player or a wall) | Growl and hit; 3 variants take turns, and at most one plays every 0.3 s however many zombies attack |
+
+Melee uses `assets/sounds/sword_swing.ogg` and the music is `Cool-Adventure-Intro.mp3`. Where these came from and their licences still need confirming before release.
+
 ---
 
 ## Tuning values

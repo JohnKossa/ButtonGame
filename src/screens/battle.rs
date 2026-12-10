@@ -8,7 +8,10 @@ use crate::battle_objects::ability_icons::AbilityIcons;
 use crate::battle_objects::sprites::Sprites;
 use crate::battle_objects::battle_player::Ability::{Armor, Blank, Build, ButtonPress, Heal, MeleeAttack, RangeAttack, Repair, Vision};
 use crate::battle_objects::battle_player::{Ability, BattlePlayerContext, PlayerState, MAX_PLAYERS};
-use crate::battle_objects::buildables::WallSegment;
+use crate::battle_objects::buildables::{WallSegment, WallVariant};
+
+/// Shortest gap between zombie attack sounds, however many zombies are attacking
+const ZOMBIE_SOUND_GAP_SECONDS: f32 = 0.3;
 use crate::battle_objects::button::{Button, ButtonEvent, ButtonState};
 use crate::battle_objects::camera::CameraState;
 use crate::battle_objects::coordinates::{Direction, GameCoord, GridCoord};
@@ -20,7 +23,7 @@ use crate::battle_objects::ward::Ward;
 use crate::game_context::{DebugSettings, GameContext, GameObject};
 use crate::input::{get_player_intent_vector, DeviceId, InputManager, InputState};
 use crate::screens::start::StartScreenContext;
-use crate::sound_manager::SoundManager;
+use crate::sound_manager::{Sfx, SoundManager};
 use crate::utils::collisions::line_to_line_intersect;
 use crate::utils::pathing::path_to;
 use crate::utils::render_utils::{render_text, ui_scale};
@@ -63,6 +66,8 @@ pub struct BattleContext{
 	pub wave_remaining: u32,
 	/// Ticks until the wave's next cluster may spawn
 	pub spawn_cooldown: u32,
+	/// Ticks until another zombie attack sound may play
+	pub zombie_sound_cooldown: u32,
 	pub camera_state: CameraState,
 	pub button: Button,
 	pub other_players: Vec<OtherPlayer>,
@@ -89,6 +94,7 @@ impl BattleContext{
 			wave_number: 0,
 			wave_remaining: 0,
 			spawn_cooldown: 0,
+			zombie_sound_cooldown: 0,
 			players: vec![BattlePlayerContext::new(player_device, 0)],
 			join_holds,
 			button: Button::new(),
@@ -203,19 +209,20 @@ impl BattleContext{
 	/// A heal bar finished. Heal every hurt teammate next to the healer, or if there are none,
 	/// plant a ward on the healer's tile. A ward already on that tile is replaced (so its time
 	/// is refreshed), and a healer at their ward limit loses their oldest ward.
-	pub fn finish_heal(&mut self, healer_index: usize){
+	/// Returns the sound for what happened, if anything did.
+	pub fn finish_heal(&mut self, healer_index: usize) -> Option<Sfx>{
 		let targets = self.heal_targets(healer_index);
 		if !targets.is_empty(){
 			for index in targets{
 				let player = &mut self.players[index];
 				player.health.0 = (player.health.0 + tuning::HEAL_AMOUNT).min(player.health.1);
 			}
-			return;
+			return Some(Sfx::Heal);
 		}
 		let healer = &self.players[healer_index];
 		let tile = healer.game_coord.to_grid_coord();
 		if !self.can_place_ward_at(tile){
-			return;
+			return None;
 		}
 		let (slot, color) = (healer.slot, healer.color());
 		self.wards.retain(|ward| ward.pos != tile);
@@ -224,6 +231,7 @@ impl BattleContext{
 			self.wards.remove(oldest);
 		}
 		self.wards.push(Ward::new(tile, slot, color));
+		Some(Sfx::Ward)
 	}
 
 	/// A player released a ranged shot: damage lands on their target immediately, and an arrow
@@ -295,11 +303,13 @@ impl BattleContext{
 
 	/// Zombies hit the nearest living player in reach (no damage in god mode). A zombie that has reached a wall it
 	/// was sent to attack hits that wall instead. Broken walls are removed.
-	pub fn zombie_attacks(&mut self, god_mode: bool){
+	/// Returns how many zombies attacked this tick.
+	pub fn zombie_attacks(&mut self, god_mode: bool) -> usize{
 		let reach = tuning::ZOMBIE_REACH_TILES * GridCoord::grid_size() as f32;
 		let cooldown = tuning::seconds(tuning::ZOMBIE_ATTACK_SECONDS);
 		let damage = Enemy::attack_power();
 		let BattleContext{enemies, players, walls, ..} = self;
+		let mut attacks = 0;
 		for enemy in enemies.iter_mut(){
 			//count down first, so a zombie attacks exactly once every `cooldown` ticks
 			enemy.attack_cooldown = enemy.attack_cooldown.saturating_sub(1);
@@ -316,6 +326,7 @@ impl BattleContext{
 				.map(|(_, player)| player);
 			if let Some(player) = target_player{
 				enemy.start_attack(player.game_coord);
+				attacks += 1;
 				//in god mode the zombie still attacks (and stays on the player), it just does no damage
 				if !god_mode{
 					player.take_damage(damage);
@@ -338,11 +349,13 @@ impl BattleContext{
 				.map(|(_, wall)| wall);
 			if let Some(wall) = target_wall{
 				enemy.start_attack(wall_midpoint(wall));
+				attacks += 1;
 				wall.health.0 = wall.health.0.saturating_sub(damage as usize);
 				enemy.attack_cooldown = cooldown;
 			}
 		}
 		walls.retain(|wall| wall.health.0 > 0);
+		attacks
 	}
 
 	/// Shared fog of war: every square any living player or ward can see, plus the home area
@@ -532,16 +545,22 @@ impl BattleContext{
 							my_sound_manager.play_registered("melee", "sword-swing").set_volume(0.5);
 						}
 					}
+					if let PlayerEvent::Sound(sound) = event{
+						my_sound_manager.effects.play(sound);
+					}
 				}
 				//shots are resolved after everyone has moved, against what the team can see now
 				if !archers.is_empty(){
 					let visible_squares = battle_context.get_visible_squares();
 					for index in archers{
 						battle_context.fire_arrow(index, &visible_squares);
+						my_sound_manager.effects.play(Sfx::Bow);
 					}
 				}
 				for index in healers{
-					battle_context.finish_heal(index);
+					if let Some(sound) = battle_context.finish_heal(index){
+						my_sound_manager.effects.play(sound);
+					}
 				}
 				battle_context.friendly_projectiles.retain_mut(|arrow| arrow.update());
 				battle_context.wards.retain_mut(|ward| ward.update());
@@ -658,7 +677,13 @@ impl BattleContext{
 						}
 					}
 				}
-				battle_context.zombie_attacks(god_mode);
+				let attacks = battle_context.zombie_attacks(god_mode);
+				battle_context.zombie_sound_cooldown = battle_context.zombie_sound_cooldown.saturating_sub(1);
+				if attacks > 0 && battle_context.zombie_sound_cooldown == 0{
+					//a horde attacking at once would be a wall of noise: space the growls out
+					my_sound_manager.effects.play(Sfx::ZombieAttack);
+					battle_context.zombie_sound_cooldown = tuning::seconds(ZOMBIE_SOUND_GAP_SECONDS);
+				}
 			},
 			BattleState::Finished => (),
 		};
@@ -1187,8 +1212,11 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 			if !still_holding{
 				battle_player.state = PlayerState::Standing;
 			}else if curr + 1 >= *max{
-				build_at(walls, battle_player.build_target());
+				let sound = build_at(walls, battle_player.build_target());
 				battle_player.state = PlayerState::Standing;
+				if let Some(sound) = sound{
+					return PlayerEvent::Sound(sound);
+				}
 			}else{
 				battle_player.state = PlayerState::BuildPlacing(curr + 1, *max);
 			}
@@ -1248,8 +1276,11 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 			if !holding_slot_with(battle_player, *primary, *secondary, |ability| matches!(ability, Repair)){
 				battle_player.state = PlayerState::Standing;
 			}else if curr + 1 >= *max{
-				repair_at(walls, battle_player.build_target());
+				let sound = repair_at(walls, battle_player.build_target());
 				battle_player.state = PlayerState::Standing;
+				if let Some(sound) = sound{
+					return PlayerEvent::Sound(sound);
+				}
 			}else{
 				battle_player.state = PlayerState::Repairing(curr + 1, *max);
 			}
@@ -1297,6 +1328,8 @@ enum PlayerEvent{
 	FireArrow,
 	/// Started a melee swing this tick: damage lands immediately
 	MeleeSwing,
+	/// Finished something that only needs a sound (a build or a repair)
+	Sound(Sfx),
 }
 
 /// The state a player enters when using an ability (not learning one).
@@ -1330,11 +1363,15 @@ fn can_build(walls: &[WallSegment], edge: (GameCoord, GameCoord)) -> bool{
 	walls.iter().find(|wall| wall.is_on_edge(edge)).map_or(true, |wall| wall.can_upgrade())
 }
 
-/// Finish a build: upgrade the wall on this edge, or place a new tier 1 wall if there isn't one
-fn build_at(walls: &mut Vec<WallSegment>, edge: (GameCoord, GameCoord)){
+/// Finish a build: upgrade the wall on this edge, or place a new tier 1 wall if there isn't one.
+/// Returns the sound for what happened, if anything did.
+fn build_at(walls: &mut Vec<WallSegment>, edge: (GameCoord, GameCoord)) -> Option<Sfx>{
 	match walls.iter_mut().find(|wall| wall.is_on_edge(edge)){
-		Some(wall) => { wall.upgrade(); },
-		None => walls.push(WallSegment::new(edge)),
+		Some(wall) => wall.upgrade().then_some(Sfx::Upgrade),
+		None => {
+			walls.push(WallSegment::new(edge));
+			Some(Sfx::Build)
+		},
 	}
 }
 
@@ -1350,11 +1387,18 @@ fn can_repair(walls: &[WallSegment], edge: (GameCoord, GameCoord)) -> bool{
 	walls.iter().any(|wall| wall.is_on_edge(edge))
 }
 
-/// Finish a repair on whatever is on this edge (see WallSegment::repair)
-fn repair_at(walls: &mut Vec<WallSegment>, edge: (GameCoord, GameCoord)){
-	if let Some(wall) = walls.iter_mut().find(|wall| wall.is_on_edge(edge)){
-		wall.repair();
-	}
+/// Finish a repair on whatever is on this edge (see WallSegment::repair). Returns the sound for
+/// what happened: patching damage, or turning it into a window or a door.
+fn repair_at(walls: &mut Vec<WallSegment>, edge: (GameCoord, GameCoord)) -> Option<Sfx>{
+	let wall = walls.iter_mut().find(|wall| wall.is_on_edge(edge))?;
+	let was_damaged = wall.is_damaged();
+	wall.repair();
+	Some(match wall.variant{
+		_ if was_damaged => Sfx::Repair,
+		WallVariant::Window => Sfx::Window,
+		WallVariant::Door => Sfx::Door,
+		WallVariant::Wall => Sfx::Repair,
+	})
 }
 
 /// On the button's tile or one of the 8 around it
@@ -3451,5 +3495,108 @@ mod hero_sprite_tests {
 		for frame in 0..WALK_FRAMES{
 			assert!(columns.contains(&frame), "walk frame {} never shown: {:?}", frame, columns);
 		}
+	}
+}
+
+#[cfg(test)]
+mod sound_tests {
+	use super::*;
+	use crate::game_context::Player;
+
+	/// A round in progress: keyboard player on tile (10, 0) facing east, with `ability` in primary
+	fn new_game(ability: Ability) -> (GameObject, InputManager, SoundManager){
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.state = BattleState::Live;
+		battle.button.state = ButtonState::Inactive{ticks_left: 100_000};
+		battle.spawn_cooldown = 100_000;
+		battle.players[0].game_coord = GridCoord{x: 10, y: 0}.center();
+		battle.players[0].snapped_facing_vector = Direction::East;
+		battle.players[0].ability_primary = ability;
+		let game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), debug: DebugSettings::default() };
+		(game, InputManager::new(), SoundManager::new())
+	}
+
+	fn battle(game: &mut GameObject) -> &mut BattleContext{
+		let GameContext::Battle(battle) = &mut game.phase else { panic!("not in battle") };
+		battle
+	}
+
+	/// Hold the primary button for `ticks`, then let go for a tick. Returns the sounds played.
+	fn hold(game: &mut GameObject, input: &mut InputManager, sound: &mut SoundManager, ticks: u32) -> Vec<Sfx>{
+		sound.effects.played.clear();
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		for _ in 0..ticks{
+			BattleContext::handle_tick(game, input, sound);
+		}
+		input.input_for_test(DeviceId::Keyboard).btn_down = false;
+		BattleContext::handle_tick(game, input, sound);
+		sound.effects.played.clone()
+	}
+
+	fn east_edge() -> (GameCoord, GameCoord){
+		let tile = GridCoord{x: 10, y: 0};
+		(tile.top_right(), tile.bottom_right())
+	}
+
+	#[test]
+	fn building_sounds_for_a_new_wall_then_for_each_upgrade_and_not_at_the_top_tier(){
+		let (mut game, mut input, mut sound) = new_game(Build);
+		let bar = tuning::seconds(tuning::BUILD_SECONDS);
+		assert_eq!(hold(&mut game, &mut input, &mut sound, bar), vec![Sfx::Build]);
+		assert_eq!(hold(&mut game, &mut input, &mut sound, bar), vec![Sfx::Upgrade]);
+		assert_eq!(hold(&mut game, &mut input, &mut sound, bar), vec![Sfx::Upgrade]);
+		assert_eq!(hold(&mut game, &mut input, &mut sound, bar), vec![], "nothing to upgrade at tier 3");
+	}
+
+	#[test]
+	fn repairing_sounds_for_patching_then_for_window_and_door(){
+		let (mut game, mut input, mut sound) = new_game(Repair);
+		let mut wall = WallSegment::new(east_edge());
+		wall.health.0 = 50;
+		battle(&mut game).walls.push(wall);
+		let bar = tuning::seconds(tuning::REPAIR_SECONDS);
+		assert_eq!(hold(&mut game, &mut input, &mut sound, bar), vec![Sfx::Repair], "patching the damage");
+		assert_eq!(hold(&mut game, &mut input, &mut sound, bar), vec![Sfx::Window], "full health: wall to window");
+		assert_eq!(hold(&mut game, &mut input, &mut sound, bar), vec![Sfx::Door], "window to door");
+		assert_eq!(hold(&mut game, &mut input, &mut sound, bar), vec![Sfx::Window], "door back to window");
+	}
+
+	#[test]
+	fn healing_a_teammate_and_planting_a_ward_sound_different(){
+		let (mut game, mut input, mut sound) = new_game(Heal);
+		let bar = tuning::seconds(tuning::HEAL_SECONDS);
+		assert_eq!(hold(&mut game, &mut input, &mut sound, bar), vec![Sfx::Ward], "nobody hurt: a ward");
+		let mut hurt = BattlePlayerContext::new(DeviceId::Gamepad(1), 1);
+		hurt.game_coord = GridCoord{x: 9, y: 0}.center();
+		hurt.health.0 = 40;
+		battle(&mut game).players.push(hurt);
+		assert_eq!(hold(&mut game, &mut input, &mut sound, bar), vec![Sfx::Heal]);
+	}
+
+	#[test]
+	fn releasing_the_bow_twangs_even_with_nothing_to_hit(){
+		let (mut game, mut input, mut sound) = new_game(RangeAttack);
+		assert_eq!(hold(&mut game, &mut input, &mut sound, 5), vec![Sfx::Bow]);
+	}
+
+	#[test]
+	fn a_horde_attacking_at_once_makes_spaced_out_growls_not_one_per_zombie(){
+		let (mut game, input, mut sound) = new_game(Blank);
+		battle(&mut game).players[0].game_coord = GridCoord{x: 0, y: 5}.center();
+		//staggered, so some zombie attacks every 3 ticks
+		for n in 0..10{
+			let mut zombie = Enemy::new(GridCoord{x: 0, y: 5}.center());
+			zombie.behavior = EnemyBehavior::Waiting(1_000_000);
+			zombie.attack_cooldown = n * 3;
+			battle(&mut game).enemies.push(zombie);
+		}
+		battle(&mut game).players[0].health = (1_000_000, 1_000_000);
+		for _ in 0..TICK_RATE * 3{
+			BattleContext::handle_tick(&mut game, &input, &mut sound);
+		}
+		let growls = sound.effects.played.iter().filter(|&&s| s == Sfx::ZombieAttack).count();
+		//attacks land on 30 different ticks; the gap keeps that to one growl per 0.3 s
+		let most = (3.0 / ZOMBIE_SOUND_GAP_SECONDS) as usize + 1;
+		assert!(growls >= most - 2 && growls <= most, "{} growls, expected about {}", growls, most);
 	}
 }

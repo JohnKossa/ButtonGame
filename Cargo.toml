@@ -22,3 +22,6 @@ rodio = "0.19.0"
 geo = "0.28.0"
 line_intersection = "0.4.0"
 geo-types = "0.7.13"
+[[example]]
+name = "make_sounds"
+path = "tools/make_sounds.rs"
