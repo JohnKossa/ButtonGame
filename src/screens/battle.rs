@@ -396,6 +396,7 @@ impl BattleContext{
 				//load and start the music loop
 				my_sound_manager.register_file("battle-bg", String::from("assets/sounds/Cool-Adventure-Intro.mp3"));
 				my_sound_manager.play_registered_looping("bg", "battle-bg").set_volume(0.2);
+				my_sound_manager.register_file("sword-swing", String::from("assets/sounds/sword_swing.ogg"));
 			},
 			BattleState::Live => {
 				//TODO check for received moves
@@ -408,6 +409,12 @@ impl BattleContext{
 					let input_state = input_manager.get(battle_player.device);
 					let event = update_player(battle_player, input_state, &battle_context.ability_plots, &mut battle_context.walls, learning_timer, button_pos, in_setup);
 					button_pressed |= event == PlayerEvent::PressedButton;
+					if event == PlayerEvent::MeleeSwing{
+						melee_hit(battle_player, &mut battle_context.enemies, &battle_context.walls);
+						if my_sound_manager.is_registered("sword-swing"){
+							my_sound_manager.play_registered("melee", "sword-swing").set_volume(0.5);
+						}
+					}
 				}
 				let difficulty = tuning::difficulty(battle_context.survival_ticks);
 				if button_pressed{
@@ -663,6 +670,26 @@ pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ct
 	render_button_status(canvas, ctx, canvas_size);
 	canvas.present();
 }
+/// A melee swing: every zombie whose body overlaps any of the swing's tiles, and isn't behind
+/// a wall, takes damage. Zombies at 0 health are removed.
+fn melee_hit(battle_player: &BattlePlayerContext, enemies: &mut Vec<Enemy>, walls: &[WallSegment]){
+	let tiles = battle_player.melee_tiles();
+	for enemy in enemies.iter_mut(){
+		let overlaps_swing = tiles.iter().any(|tile| zombie_overlaps_tile(enemy, *tile));
+		if overlaps_swing && !wall_between(battle_player.game_coord, enemy.pos, walls){
+			enemy.health.0 = enemy.health.0.saturating_sub(tuning::MELEE_DAMAGE);
+		}
+	}
+	enemies.retain(|enemy| enemy.health.0 > 0);
+}
+
+/// True if any part of the zombie's body is inside the tile (touching the edge doesn't count)
+fn zombie_overlaps_tile(enemy: &Enemy, tile: GridCoord) -> bool{
+	let centre = tile.center();
+	let reach = GridCoord::grid_size() / 2 + Enemy::width() as i32 / 2;
+	(enemy.pos.x - centre.x).abs() < reach && (enemy.pos.y - centre.y).abs() < reach
+}
+
 /// True if a wall that blocks zombies lies on the straight line between two points.
 /// Each wall is stretched by one unit at both ends, so a line passing exactly through the
 /// corner where two walls meet counts as blocked (no reaching through the seam).
@@ -769,6 +796,9 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 			}else {
 				//otherwise, activate the ability assigned to primary
 				battle_player.state = activation_state(battle_player.ability_primary, battle_player, button_pos, in_setup);
+				if matches!(battle_player.state, PlayerState::MeleeAttacking(0, _)){
+					return PlayerEvent::MeleeSwing;
+				}
 			}
 		},
 		(PlayerState::Standing,_, false, true) =>{
@@ -780,6 +810,9 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 			}else{
 				//otherwise, activate the ability assigned to secondary
 				battle_player.state = activation_state(battle_player.ability_secondary, battle_player, button_pos, in_setup);
+				if matches!(battle_player.state, PlayerState::MeleeAttacking(0, _)){
+					return PlayerEvent::MeleeSwing;
+				}
 			}
 		},
 		(PlayerState::Standing, _, true, true) => {
@@ -912,9 +945,13 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 			//switched buttons or pressed both mid-build: cancel
 			battle_player.state = PlayerState::Standing;
 		},
-		(PlayerState::MeleeAttacking(_,_), _, _, _) => {
-			battle_player.state = PlayerState::Standing;
-			//TODO implement
+		(PlayerState::MeleeAttacking(curr, max), _, _, _) => {
+			//recovering from a swing: input is ignored until it finishes
+			battle_player.state = if curr + 1 >= *max{
+				PlayerState::Standing
+			}else{
+				PlayerState::MeleeAttacking(curr + 1, *max)
+			};
 		},
 		(PlayerState::RangeTargeting, _, _, _) =>{
 			battle_player.state = PlayerState::Standing;
@@ -966,6 +1003,8 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 enum PlayerEvent{
 	None,
 	PressedButton,
+	/// Started a melee swing this tick: damage lands immediately
+	MeleeSwing,
 }
 
 /// The state a player enters when using an ability (not learning one).
@@ -976,7 +1015,7 @@ fn activation_state(ability: Ability, battle_player: &BattlePlayerContext, butto
 	}
 	match ability {
 		Blank => PlayerState::Standing,
-		MeleeAttack => PlayerState::MeleeAttacking(0, 25),
+		MeleeAttack => PlayerState::MeleeAttacking(0, tuning::seconds(tuning::MELEE_RECOVERY_SECONDS)),
 		Armor => PlayerState::Standing,
 		RangeAttack => PlayerState::RangeTargeting,
 		Vision => PlayerState::Standing,
@@ -1480,5 +1519,151 @@ mod zombie_tests {
 		battle.enemies.push(Enemy::new(battle.players[0].game_coord));
 		battle.zombie_attacks();
 		assert_eq!(battle.players[0].health.0, 100 - Enemy::attack_power());
+	}
+}
+
+#[cfg(test)]
+mod melee_tests {
+	use super::*;
+	use crate::game_context::Player;
+
+	/// A round in progress: keyboard player at tile (10, 0) facing east with Melee in primary
+	fn new_game() -> (GameObject, InputManager, SoundManager){
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.state = BattleState::Live;
+		battle.rng = Rng::new(3);
+		battle.button.state = ButtonState::Inactive{ticks_left: 100_000};
+		//keep spawning out of the way
+		battle.spawn_cooldown = 100_000;
+		battle.players[0].game_coord = GridCoord{x: 10, y: 0}.center();
+		battle.players[0].ability_primary = MeleeAttack;
+		let game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}) };
+		(game, InputManager::new(), SoundManager::new())
+	}
+
+	fn battle(game: &mut GameObject) -> &mut BattleContext{
+		let GameContext::Battle(battle) = &mut game.phase else { panic!("not in battle") };
+		battle
+	}
+
+	/// Put a zombie on a tile, parked so it doesn't wander during the test
+	fn zombie_at(game: &mut GameObject, tile: GridCoord){
+		let mut zombie = Enemy::new(tile.center());
+		zombie.behavior = EnemyBehavior::AttackWalls(0, 1_000_000, Vec::new());
+		zombie.attack_cooldown = 1_000_000;
+		battle(game).enemies.push(zombie);
+	}
+
+	fn healths(game: &mut GameObject) -> Vec<u32>{
+		battle(game).enemies.iter().map(|enemy| enemy.health.0).collect()
+	}
+
+	fn swing(game: &mut GameObject, input: &mut InputManager, sound: &mut SoundManager){
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		BattleContext::handle_tick(game, input, sound);
+		input.input_for_test(DeviceId::Keyboard).btn_down = false;
+		BattleContext::handle_tick(game, input, sound);
+	}
+
+	#[test]
+	fn swing_hits_the_three_tiles_in_front_and_the_players_own_tile(){
+		let (mut game, mut input, mut sound) = new_game();
+		for tile in [GridCoord{x: 11, y: 0}, GridCoord{x: 11, y: -1}, GridCoord{x: 11, y: 1}, GridCoord{x: 10, y: 0}]{
+			zombie_at(&mut game, tile);
+		}
+		//behind, beside and two tiles ahead: all out of the swing
+		for tile in [GridCoord{x: 9, y: 0}, GridCoord{x: 10, y: 1}, GridCoord{x: 12, y: 0}]{
+			zombie_at(&mut game, tile);
+		}
+		swing(&mut game, &mut input, &mut sound);
+		let hit = 100 - tuning::MELEE_DAMAGE;
+		assert_eq!(healths(&mut game), vec![hit, hit, hit, hit, 100, 100, 100]);
+	}
+
+	#[test]
+	fn two_hits_kill_and_dead_zombies_are_removed(){
+		let (mut game, mut input, mut sound) = new_game();
+		zombie_at(&mut game, GridCoord{x: 11, y: 0});
+		swing(&mut game, &mut input, &mut sound);
+		BattleContext::handle_tick(&mut game, &input, &mut sound);
+		for _ in 0..tuning::seconds(tuning::MELEE_RECOVERY_SECONDS){
+			BattleContext::handle_tick(&mut game, &input, &mut sound);
+		}
+		swing(&mut game, &mut input, &mut sound);
+		assert!(battle(&mut game).enemies.is_empty());
+	}
+
+	#[test]
+	fn holding_the_button_cannot_swing_faster_than_the_recovery(){
+		let (mut game, mut input, mut sound) = new_game();
+		zombie_at(&mut game, GridCoord{x: 11, y: 0});
+		battle(&mut game).enemies[0].health = (1000, 1000);
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		let ticks = tuning::seconds(tuning::MELEE_RECOVERY_SECONDS) * 4;
+		for _ in 0..ticks{
+			BattleContext::handle_tick(&mut game, &input, &mut sound);
+		}
+		let swings = (1000 - battle(&mut game).enemies[0].health.0) / tuning::MELEE_DAMAGE;
+		assert!(swings >= 3 && swings <= 4, "{} swings in {} ticks", swings, ticks);
+	}
+
+	#[test]
+	fn player_cannot_move_while_recovering(){
+		let (mut game, mut input, mut sound) = new_game();
+		swing(&mut game, &mut input, &mut sound);
+		let before = battle(&mut game).players[0].game_coord;
+		input.input_for_test(DeviceId::Keyboard).dpad_right = true;
+		for _ in 0..tuning::seconds(tuning::MELEE_RECOVERY_SECONDS) - 3{
+			BattleContext::handle_tick(&mut game, &input, &mut sound);
+		}
+		assert_eq!(battle(&mut game).players[0].game_coord, before);
+	}
+
+	#[test]
+	fn walls_block_melee(){
+		let (mut game, mut input, mut sound) = new_game();
+		let tile = GridCoord{x: 10, y: 0};
+		battle(&mut game).walls.push(WallSegment::new((tile.top_right(), tile.bottom_right())));
+		zombie_at(&mut game, GridCoord{x: 11, y: 0});
+		swing(&mut game, &mut input, &mut sound);
+		assert_eq!(healths(&mut game), vec![100]);
+	}
+
+	#[test]
+	fn melee_does_nothing_during_setup(){
+		let (mut game, mut input, mut sound) = new_game();
+		battle(&mut game).button.state = ButtonState::NeverPressed;
+		zombie_at(&mut game, GridCoord{x: 11, y: 0});
+		swing(&mut game, &mut input, &mut sound);
+		assert_eq!(healths(&mut game), vec![100]);
+	}
+
+	#[test]
+	fn zombie_partly_inside_a_swing_tile_is_hit(){
+		let (mut game, mut input, mut sound) = new_game();
+		//centre is 4 units past the far edge of the tile in front, so most of the body is still inside it
+		let front = GridCoord{x: 11, y: 0};
+		let edge = front.center().x + GridCoord::grid_size() / 2;
+		let mut zombie = Enemy::new(GameCoord{x: edge + 4, y: front.center().y});
+		zombie.behavior = EnemyBehavior::AttackWalls(0, 1_000_000, Vec::new());
+		zombie.attack_cooldown = 1_000_000;
+		assert_eq!(zombie.pos.to_grid_coord(), GridCoord{x: 12, y: 0}, "centre should be outside the swing");
+		battle(&mut game).enemies.push(zombie);
+		swing(&mut game, &mut input, &mut sound);
+		assert_eq!(healths(&mut game), vec![100 - tuning::MELEE_DAMAGE]);
+	}
+
+	#[test]
+	fn zombie_just_clear_of_the_swing_is_not_hit(){
+		let (mut game, mut input, mut sound) = new_game();
+		//body's near edge exactly on the far edge of the front tile: touching, not overlapping
+		let front = GridCoord{x: 11, y: 0};
+		let edge = front.center().x + GridCoord::grid_size() / 2;
+		let mut zombie = Enemy::new(GameCoord{x: edge + Enemy::width() as i32 / 2, y: front.center().y});
+		zombie.behavior = EnemyBehavior::AttackWalls(0, 1_000_000, Vec::new());
+		zombie.attack_cooldown = 1_000_000;
+		battle(&mut game).enemies.push(zombie);
+		swing(&mut game, &mut input, &mut sound);
+		assert_eq!(healths(&mut game), vec![100]);
 	}
 }

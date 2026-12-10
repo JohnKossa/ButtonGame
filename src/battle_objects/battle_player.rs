@@ -77,6 +77,22 @@ impl BattlePlayerContext{
 		self.snapped_facing_vector = Direction::East;
 	}
 
+	/// Tiles a melee swing covers: the tile in front, the tiles either side of it, and the
+	/// player's own tile (chasing zombies walk into the player's tile, so it has to be included)
+	pub fn melee_tiles(&self) -> [GridCoord; 4]{
+		let tile = self.game_coord.to_grid_coord();
+		let (fx, fy) = match self.snapped_facing_vector{
+			Direction::North => (0, -1),
+			Direction::South => (0, 1),
+			Direction::East => (1, 0),
+			Direction::West => (-1, 0),
+		};
+		let front = tile.offset((fx, fy));
+		//perpendicular to the facing direction
+		let (sx, sy) = (fy, fx);
+		[tile, front, front.offset((sx, sy)), front.offset((-sx, -sy))]
+	}
+
 	/// The tile next to the button where this slot's player spawns
 	pub fn spawn_point(slot: usize) -> GameCoord{
 		let tile = match slot % MAX_PLAYERS{
@@ -207,6 +223,20 @@ impl BattleRenderable for BattlePlayerContext{
 		let player_color = player.color();
 		canvas.set_draw_color(player_color);
 		canvas.fill_rect(player_rect).unwrap();
+		//flash the swing's tiles (not the player's own) just after a melee attack
+		if let PlayerState::MeleeAttacking(cur, _) = player.state{
+			if cur < tuning::MELEE_FLASH_TICKS{
+				canvas.set_draw_color(player_color);
+				for tile in &player.melee_tiles()[1..]{
+					let tile_rect = Rect::from_center(
+						tile.center().to_display_coord(camera.pos, camera.scale, canvas_size),
+						(camera.scale * GridCoord::grid_size() as f32) as u32,
+						(camera.scale * GridCoord::grid_size() as f32) as u32,
+					);
+					canvas.draw_rect(tile_rect).unwrap();
+				}
+			}
+		}
 		let mut render_progress = |cur, max| {
 			render_progress_bar(
 				canvas,

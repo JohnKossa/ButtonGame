@@ -102,6 +102,10 @@ impl SoundManager {
 		sink_obj
 	}
 
+	pub fn is_registered(&self, register_name: &str) -> bool{
+		self.file_registry.contains_key(register_name)
+	}
+
 	pub fn register_file(&mut self, name: &str, filepath: String){
 		self.file_registry.insert(String::from(name), filepath);
 	}

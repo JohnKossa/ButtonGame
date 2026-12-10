@@ -24,7 +24,7 @@ impl Enemy {
 	pub fn speed() -> f32 {
 		1.5
 	}
-	const fn width() -> u32 {
+	pub(crate) const fn width() -> u32 {
 		16
 	}
 

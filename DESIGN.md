@@ -58,7 +58,7 @@ A top-down, grid-based co-op survival game. A team defends a button in the centr
 | Ability | Type | Pairs with | Summary |
 |---|---|---|---|
 | Press | Active | — | Press the button. Required to survive. |
-| Melee | Active | Armor | Hits all enemies in the 3 tiles in front of you. |
+| Melee | Active | Armor | Hits all enemies in the 3 tiles in front of you and on your own tile. |
 | Armor | Passive | Melee | Halves damage taken. |
 | Ranged | Active | Vision | Long-range single-target shot at a visible enemy. |
 | Vision | Passive | Ranged | Extends sight range and near sight. |
@@ -76,7 +76,7 @@ The ability that keeps the team alive. Strategies it creates:
 - **No presser:** someone swaps Press in when the button activates. Risky: they must reach the Press plot, fill the learning bar, be off swap cooldown, *then* fill the 2–3 second press bar, all before the countdown ends. As countdowns shrink toward 15 seconds, this gets harder.
 
 ### Melee
-Hits every enemy in a row of three tiles: the tile directly in front of the player and the tiles either side of it. This is the main way to kill several zombies at once.
+Hits every enemy in a row of three tiles, the tile directly in front of the player and the tiles either side of it, plus the player's own tile (chasing zombies step onto the player's tile to attack). An enemy counts as in a tile if any part of its body overlaps it, not just its centre. This is the main way to kill several zombies at once.
 
 ### Armor
 Passive. Halves all damage the player takes. Designed for melee players, who spend the most time next to zombies.
@@ -211,6 +211,7 @@ Numbers the design or code already commits to. Everything marked *TBD* needs a v
 | Zombies on field (start → max) and ramp rate | 4 → 30 over the 10 min difficulty ramp (placeholder) |
 | Zombie spawn clusters | 2–4 zombies, at most one cluster every 4 s (placeholder) |
 | Zombie attack | 12 damage once per second, reach 1 tile (placeholder) |
+| Melee | 50 damage per zombie hit (2 hits to kill), 0.4 s recovery after each swing (placeholder) |
 
 ## Open questions
 

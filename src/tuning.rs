@@ -65,3 +65,9 @@ pub const ZOMBIES_ON_FIELD: (f32, f32) = (4.0, 30.0);
 pub fn zombies_on_field(difficulty: f32) -> usize{
 	lerp(ZOMBIES_ON_FIELD.0, ZOMBIES_ON_FIELD.1, difficulty).round() as usize
 }
+
+/// Melee: damage to each zombie hit, and how long the player is stuck recovering after a swing
+pub const MELEE_DAMAGE: u32 = 50;
+pub const MELEE_RECOVERY_SECONDS: f32 = 0.4;
+/// How many ticks at the start of the recovery the swing is drawn for
+pub const MELEE_FLASH_TICKS: u32 = 5;
