@@ -195,3 +195,350 @@ $zombie = [ordered]@{
 foreach ($anim in $zombie.Keys) { foreach ($f in @('down', 'up', 'right')) { $zombie[$anim][$f] = @($zombie[$anim][$f] | ForEach-Object { ,$_[0] }) } }
 
 Write-Sheet 'zombie' $zombie $zombiePalette
+
+# =====================================================================================
+# Heroes
+# =====================================================================================
+# Hero sheets have more animations than the zombie's. Rows (4 facings each, top to bottom):
+#   stand, walk, melee, ranged, build, repair, heal
+# Frames per animation: stand 1, walk 4, melee 3 (windup, slash, recover), ranged 3 (aim,
+# release, lower), build 2 (brick up, brick down), repair 2 (hammer up, hammer down),
+# heal 2 (hands out, hands out with sparkles).
+#
+# A pose is an overlay on the standing sprite: a map of row index -> 16 characters, where
+# '.' keeps the pixel underneath, ',' clears it, and anything else paints that colour.
+
+function Apply-Overlay($base, $overlay) {
+  $rows = @($base)
+  if (-not $overlay) { return $rows }
+  foreach ($k in $overlay.Keys) {
+    $y = [int]$k
+    $over = [string]$overlay[$k]
+    if ($over.Length -ne $CellW) { throw "overlay row $y is $($over.Length) wide: '$over'" }
+    $chars = ([string]$rows[$y]).ToCharArray()
+    for ($x = 0; $x -lt $CellW; $x++) {
+      $c = $over[$x]
+      if ($c -eq '.') { continue }
+      $chars[$x] = if ($c -eq ',') { '.' } else { $c }
+    }
+    $rows[$y] = -join $chars
+  }
+  $rows
+}
+
+$heroCommon = 'K #1a1a1a S #f1c9a5 s #d6a27e E #2a1a10 N #4a4038 n #332b25 B #3a2618 W #dfe4ec V #8a94a6 Y #e8b830 D #8a5a2b L #e6e6e6 O #d9783a G #7cf09a'
+
+# ---------- standing bodies (rows 10-23), normal build ----------
+$normalBody = @{
+  down = @(
+    '...KKXXXXXXKK...',
+    '..KXKXXXXXXKXK..',
+    '..KXKXXXXXXKXK..',
+    '..KXKXXxxXXKXK..',
+    '..KSKXXXXXXKSK..',
+    '..KKKNNNNNNKKK..',
+    '....KNNKKNNK....',
+    '....KNNKKNNK....',
+    '....KNNKKNNK....',
+    '....KNnKKnNK....',
+    '....KNNKKNNK....',
+    '...KBBBKKBBBK...',
+    '...KKKKKKKKKK...',
+    '................')
+  right = @(
+    '.....KXXXXK.....',
+    '.....KXxXXK.....',
+    '.....KXxXXK.....',
+    '.....KXxXXK.....',
+    '.....KXSXXK.....',
+    '.....KNNNNK.....',
+    '.....KNNNNK.....',
+    '.....KNnNNK.....',
+    '.....KNNNNK.....',
+    '.....KNnNNK.....',
+    '.....KNNNNK.....',
+    '.....KBBBBBK....',
+    '.....KKKKKKK....',
+    '................')
+}
+$normalBody.up = Apply-Overlay $normalBody.down @{ 3 = '.......XX.......' }
+
+# ---------- poses for the normal build ----------
+$erase_right_arm = @{ 11 = '............,,..'; 12 = '............,,..'; 13 = '............,,..'; 14 = '............,,..'; 15 = '............,,..' }
+function Merge($a, $b) { $m = @{}; foreach ($k in $a.Keys) { $m[$k] = $a[$k] }; foreach ($k in $b.Keys) { $m[$k] = $b[$k] }; $m }
+$side_arm_hidden = @{ 11 = '.......X........'; 12 = '.......X........'; 13 = '.......X........'; 14 = '.......X........' }
+
+$normalPoses = @{
+  # walking: front/back lift one foot then the other; side view strides
+  step_left  = @{ 20 = '...KBBBKKNNK....'; 21 = '...KKKKKKBBBK...'; 22 = '........KKKKK...' }
+  stride_far_dark = @{
+    17 = '....KnnKNNK.....'; 18 = '....KnnKNNNK....'; 19 = '...KnnK.KNNK....'; 20 = '...KnnK..KNNK...'
+    21 = '..KBBBK..KBBBBK.'; 22 = '..KKKKK..KKKKKK.'
+  }
+  stride_near_dark = @{
+    17 = '....KNNKnnK.....'; 18 = '....KNNKnnnK....'; 19 = '...KNNK.KnnK....'; 20 = '...KNNK..KnnK...'
+    21 = '..KBBBK..KBBBBK.'; 22 = '..KKKKK..KKKKKK.'
+  }
+
+  # melee: sword raised, slashing down across the body, then back to standing
+  melee_windup_down = Merge $erase_right_arm @{
+    1 = '............KWK.'; 2 = '............KWK.'; 3 = '............KWK.'; 4 = '............KWK.'
+    5 = '............KWK.'; 6 = '...........KYYYK'; 7 = '............KSK.'; 8 = '............KXK.'
+    9 = '............KXK.'; 10 = '............XK..'
+  }
+  melee_slash_down = @{
+    13 = '..........KSK,..'; 14 = '.........KYK,,..'; 15 = '........KWK.,,..'; 16 = '.......KWK......'
+    17 = '......KWK.......'; 18 = '.....KWK........'; 19 = '....KWK.........'; 20 = '....KK..........'
+  }
+  melee_slash_up = Merge $erase_right_arm @{
+    1 = '.....KWK........'; 2 = '......KWK.......'; 3 = '.......KWK......'; 4 = '........KWK.....'
+    5 = '.........KWK....'; 6 = '.........KYYK...'; 7 = '..........KSK...'; 8 = '...........KXK..'
+    9 = '...........KXK..'; 10 = '............XK..'
+  }
+  melee_windup_right = Merge $side_arm_hidden @{
+    2 = '...KWK..........'; 3 = '...KWK..........'; 4 = '...KWK..........'; 5 = '...KWK..........'
+    6 = '..KYYYK.........'; 7 = '...KSK..........'; 8 = '....KXK.........'; 9 = '.....KXK........'
+  }
+  melee_slash_right = Merge $side_arm_hidden @{
+    11 = '.......X...KKKKK'; 12 = '.......xxxSYWWWW'; 13 = '.......X...KKKKK'
+  }
+
+  # ranged: bow drawn with an arrow, released, then lowered (back to standing)
+  # seen from the front or back the bow is edge-on: a vertical line in front of the body,
+  # held in both hands, with the arrowhead pointing straight out as a dot
+  ranged_aim_down = @{
+    7 = '.......KK.......'; 8 = '.......KDK......'; 9 = '.......KDK......'; 10 = '.......KDK......'
+    11 = '......KSDSK.....'; 12 = '......KKWKK.....'; 13 = '.......KDK......'; 14 = '.......KDK......'
+    15 = '.......KDK......'; 16 = '.......KK.......'
+  }
+  ranged_release_down = @{
+    7 = '.......KK.......'; 8 = '.......KDK......'; 9 = '.......KDK......'; 10 = '.......KDK......'
+    11 = '......KSDSK.....'; 12 = '.......KDK......'; 13 = '.......KDK......'; 14 = '.......KDK......'
+    15 = '.......KDK......'; 16 = '.......KK.......'
+  }
+  ranged_aim_right = Merge $side_arm_hidden @{
+    8 = '...........KK...'; 9 = '...........KDK..'; 10 = '..........KLKDK.'
+    11 = '.......xxxSWWWWW'; 12 = '.......X..KLKDK.'; 13 = '.......X...KDK..'; 14 = '.......X...KK...'
+  }
+  ranged_release_right = Merge $side_arm_hidden @{
+    8 = '...........KK...'; 9 = '...........KDK..'; 10 = '...........KDK..'
+    11 = '.......xxxS.KDK.'; 12 = '.......X...KDK..'; 13 = '.......X...KDK..'; 14 = '.......X...KK...'
+  }
+
+  # build: a brick raised to the chest, then set down
+  build_up_down = @{ 11 = '.....KKKKKK.....'; 12 = '....SKOOOOKS....'; 13 = '.....KKKKKK.....' }
+  build_down_down = @{ 14 = '.....KKKKKK.....'; 15 = '....SKOOOOKS....'; 16 = '.....KKKKKK.....' }
+  build_up_right = Merge $side_arm_hidden @{ 10 = '..........KKKK..'; 11 = '.......xxxSOOK..'; 12 = '.......X..KKKK..' }
+  build_down_right = Merge $side_arm_hidden @{ 12 = '.......X..KKKK..'; 13 = '.......xxxSOOK..'; 14 = '.......X..KKKK..' }
+
+  # repair: a hammer raised, then brought down
+  repair_up_down = Merge $erase_right_arm @{
+    4 = '...........KKKKK'; 5 = '...........KVVVK'; 6 = '............KDK.'; 7 = '............KSK.'
+    8 = '............KXK.'; 9 = '............KXK.'; 10 = '............XK..'
+  }
+  repair_down_down = @{
+    13 = '..........KSK,..'; 14 = '.........KDK,,..'; 15 = '.......KVVVK,,..'; 16 = '.......KKKKK....'
+  }
+  repair_up_right = Merge $side_arm_hidden @{
+    4 = '..KKKK..........'; 5 = '..KVVK..........'; 6 = '...KDK..........'; 7 = '...KSK..........'
+    8 = '....KXK.........'; 9 = '.....KXK........'
+  }
+  repair_down_right = Merge $side_arm_hidden @{
+    12 = '.......xxxSD....'; 13 = '.......X..KVVK..'; 14 = '.......X..KKKK..'
+  }
+
+  # heal: hands held out, then the same with green sparkles
+  heal_hands_down = @{
+    12 = '...KSK....KSK...'; 13 = '..,,K......K,,..'; 14 = '..,,K......K,,..'; 15 = '..,,K......K,,..'
+  }
+  heal_hands_right = Merge $side_arm_hidden @{ 11 = '.......xxxS.....' }
+}
+$normalPoses.heal_glow_down = Merge $normalPoses.heal_hands_down @{ 9 = '..G..........G..'; 10 = '.G.G........G.G.'; 11 = '..G..........G..' }
+$normalPoses.heal_glow_right = Merge $normalPoses.heal_hands_right @{ 9 = '............G...'; 10 = '...........G.G..'; 11 = '.......xxxS.G...'; 12 = '.......X....G.G.'; 13 = '.......X.....G..' }
+
+function Hero-Animations($base, $poses) {
+  $p = $poses
+  $stepRight = @{}; foreach ($k in $p.step_left.Keys) { $stepRight[$k] = Reverse-Row $p.step_left[$k] }
+  $f = { param($facing, $overlay) ,(Apply-Overlay $base[$facing] $overlay) }
+  # walking legs replace whole rows, so the standing leg underneath doesn't show through
+  $w = { param($facing, $rows) ,(Frame $base[$facing] $rows) }
+  [ordered]@{
+    stand = @{ down = @(,(& $f 'down' $null)); up = @(,(& $f 'up' $null)); right = @(,(& $f 'right' $null)) }
+    walk = @{
+      down  = @((& $f 'down' $null), (& $w 'down' $p.step_left), (& $f 'down' $null), (& $w 'down' $stepRight))
+      up    = @((& $f 'up' $null), (& $w 'up' $p.step_left), (& $f 'up' $null), (& $w 'up' $stepRight))
+      right = @((& $f 'right' $null), (& $w 'right' $p.stride_far_dark), (& $f 'right' $null), (& $w 'right' $p.stride_near_dark))
+    }
+    melee = @{
+      down  = @((& $f 'down' $p.melee_windup_down), (& $f 'down' $p.melee_slash_down), (& $f 'down' $null))
+      up    = @((& $f 'up' $p.melee_windup_down), (& $f 'up' $p.melee_slash_up), (& $f 'up' $null))
+      right = @((& $f 'right' $p.melee_windup_right), (& $f 'right' $p.melee_slash_right), (& $f 'right' $null))
+    }
+    ranged = @{
+      down  = @((& $f 'down' $p.ranged_aim_down), (& $f 'down' $p.ranged_release_down), (& $f 'down' $null))
+      up    = @((& $f 'up' $p.ranged_aim_down), (& $f 'up' $p.ranged_release_down), (& $f 'up' $null))
+      right = @((& $f 'right' $p.ranged_aim_right), (& $f 'right' $p.ranged_release_right), (& $f 'right' $null))
+    }
+    build = @{
+      down  = @((& $f 'down' $p.build_up_down), (& $f 'down' $p.build_down_down))
+      up    = @((& $f 'up' $p.build_up_down), (& $f 'up' $p.build_down_down))
+      right = @((& $f 'right' $p.build_up_right), (& $f 'right' $p.build_down_right))
+    }
+    repair = @{
+      down  = @((& $f 'down' $p.repair_up_down), (& $f 'down' $p.repair_down_down))
+      up    = @((& $f 'up' $p.repair_up_down), (& $f 'up' $p.repair_down_down))
+      right = @((& $f 'right' $p.repair_up_right), (& $f 'right' $p.repair_down_right))
+    }
+    heal = @{
+      down  = @((& $f 'down' $p.heal_hands_down), (& $f 'down' $p.heal_glow_down))
+      up    = @((& $f 'up' $p.heal_hands_down), (& $f 'up' $p.heal_glow_down))
+      right = @((& $f 'right' $p.heal_hands_right), (& $f 'right' $p.heal_glow_right))
+    }
+  }
+}
+
+# ---------- the red hero (normal build): short brown hair, clean-shaven ----------
+$redHeads = @{
+  down = @(
+    '................', '................', '.....KKKKKK.....', '....KHHHHHHK....', '....KHSSSSHK....',
+    '....KSESSESK....', '....KSSSSSSK....', '....KSSssSSK....', '.....KSSSSK.....', '....KKKSSKKK....')
+  up = @(
+    '................', '................', '.....KKKKKK.....', '....KHHHHHHK....', '....KHHHHHHK....',
+    '....KHHHHHHK....', '....KHHHHHHK....', '....KhHHHHhK....', '.....KSSSSK.....', '....KKKSSKKK....')
+  right = @(
+    '................', '................', '.....KKKKK......', '....KHHHHHK.....', '....KHHSSSK.....',
+    '....KHSSESK.....', '....KHSSSSSK....', '....KSSSSsK.....', '.....KSSSK......', '.....KKSKK......')
+}
+$redBase = @{}
+foreach ($facing in @('down', 'up', 'right')) { $redBase[$facing] = @($redHeads[$facing]) + @($normalBody[$facing]) }
+Write-Sheet 'hero_red' (Hero-Animations $redBase $normalPoses) (New-Palette "$heroCommon H #6b4226 h #4e2f1a X #c83c3c x #962c2c")
+
+# ---------- adapting the normal-build poses to the other builds ----------
+$legPoses = @('step_left', 'stride_far_dark', 'stride_near_dark')
+
+# Tall build: the torso sits one row higher, so arm and tool poses move up a row. Legs line up
+# with the normal build, so leg poses stay put.
+function Tall-Poses($poses) {
+  $out = @{}
+  foreach ($name in $poses.Keys) {
+    if ($legPoses -contains $name) { $out[$name] = $poses[$name]; continue }
+    $moved = @{}
+    foreach ($k in $poses[$name].Keys) { if ([int]$k -ge 1) { $moved[[int]$k - 1] = $poses[$name][$k] } }
+    $out[$name] = $moved
+  }
+  $out
+}
+
+# Lanky build: the torso is a pixel narrower on each side, so arm and tool pixels move one
+# column inwards. Front/back: the left edge (columns 0-4) shifts right, the right edge (11-15)
+# shifts left. Side view: everything from column 10 out shifts left. The middle stays put.
+function Squeeze-Row([string]$row, [bool]$side) {
+  $out = ('.' * $CellW).ToCharArray()
+  $edges = @()
+  for ($x = 0; $x -lt $CellW; $x++) {
+    $c = $row[$x]
+    if ($c -eq '.') { continue }
+    $to = $x
+    if ($side) { if ($x -ge 10) { $to = $x - 1 } }
+    else { if ($x -le 4) { $to = $x + 1 } elseif ($x -ge 11) { $to = $x - 1 } }
+    if ($to -eq $x) { $out[$to] = $c } else { $edges += ,@($to, $c) }
+  }
+  # moved edge pixels win over the middle, so arms and tools stay whole
+  foreach ($e in $edges) { $out[$e[0]] = $e[1] }
+  -join $out
+}
+function Lanky-Poses($poses) {
+  $out = @{}
+  foreach ($name in $poses.Keys) {
+    if ($legPoses -contains $name) { continue }
+    $side = $name.EndsWith('_right')
+    $squeezed = @{}
+    foreach ($k in $poses[$name].Keys) { $squeezed[$k] = Squeeze-Row $poses[$name][$k] $side }
+    $out[$name] = $squeezed
+  }
+  # thin legs walk on their own rows
+  $out.step_left = @{ 21 = '....KBBKKNK.....'; 22 = '....KKKKKBBK....'; 23 = '........KKKK....' }
+  $out.stride_far_dark = @{
+    18 = '.....KnKNK......'; 19 = '....KnK.KNK.....'; 20 = '....KnK..KNK....'; 21 = '...KnK....KNK...'
+    22 = '..KBBK....KBBBK.'; 23 = '..KKKK....KKKKK.'
+  }
+  $out.stride_near_dark = @{
+    18 = '.....KNKnK......'; 19 = '....KNK.KnK.....'; 20 = '....KNK..KnK....'; 21 = '...KNK....KnK...'
+    22 = '..KBBK....KBBBK.'; 23 = '..KKKK....KKKKK.'
+  }
+  $out
+}
+
+# ---------- bodies for the other builds ----------
+$tallBody = @{}
+foreach ($facing in @('down', 'up', 'right')) {
+  $b = $normalBody[$facing]
+  $tallBody[$facing] = @($b[0..6]) + @($b[6..13])
+}
+$lankyBody = @{
+  down = @(
+    '....KKXXXXKK....', '...KXKXXXXKXK...', '...KXKXXXXKXK...', '...KXKXxxXKXK...', '...KXKXXXXKXK...',
+    '...KSKXXXXKSK...', '...KKKNNNNKKK...', '.....KNKKNK.....', '.....KNKKNK.....', '.....KNKKNK.....',
+    '.....KnKKnK.....', '.....KNKKNK.....', '....KBBKKBBK....', '....KKKKKKKK....')
+  right = @(
+    '.....KXXXK......', '.....KXxXK......', '.....KXxXK......', '.....KXxXK......', '.....KXxXK......',
+    '.....KXSXK......', '.....KNNNK......', '.....KNNNK......', '.....KNnNK......', '.....KNNNK......',
+    '.....KNnNK......', '.....KNNNK......', '.....KBBBBK.....', '.....KKKKKK.....')
+}
+$lankyBody.up = Apply-Overlay $lankyBody.down @{ 3 = '.......XX.......' }
+
+# ---------- the blue hero (tall build): long black hair, full black beard ----------
+$blueHeads = @{
+  down = @(
+    '................', '.....KKKKKK.....', '....KHHHHHHK....', '...KHHSSSSHHK...', '...KHSESSESHK...',
+    '...KHSSSSSSHK...', '...KHHHssHHHK...', '...KHHHHHHHHK...', '...KHKHHHHKHK...')
+  up = @(
+    '................', '.....KKKKKK.....', '....KHHHHHHK....', '...KHHHHHHHHK...', '...KHHHHHHHHK...',
+    '...KHHHHHHHHK...', '...KHHHHHHHHK...', '...KHHHHHHHHK...', '...KHHHHHHHHK...')
+  right = @(
+    '................', '.....KKKKK......', '....KHHHHHK.....', '...KHHHSSSK.....', '...KHHSSESK.....',
+    '...KHHSSSSSK....', '...KHHSHHHK.....', '...KHHKHHHK.....', '...KHHKKHKK.....')
+}
+$blueBase = @{}
+foreach ($facing in @('down', 'up', 'right')) { $blueBase[$facing] = @($blueHeads[$facing]) + @($tallBody[$facing]) }
+Write-Sheet 'hero_blue' (Hero-Animations $blueBase (Tall-Poses $normalPoses)) (New-Palette "$heroCommon H #22222a h #0e0e12 X #3c64c8 x #2c4a96")
+
+# ---------- the green hero (normal build): long dark brown hair ----------
+$greenHeads = @{
+  down = @(
+    '................', '................', '.....KKKKKK.....', '....KHHHHHHK....', '...KHHSSSSHHK...',
+    '...KHSESSESHK...', '...KHSSSSSSHK...', '...KHSSssSSHK...', '...KHHSSSSHHK...', '...KHHKSSKHHK...')
+  up = @(
+    '................', '................', '.....KKKKKK.....', '....KHHHHHHK....', '...KHHHHHHHHK...',
+    '...KHHHHHHHHK...', '...KHHHHHHHHK...', '...KHHHHHHHHK...', '...KHHHHHHHHK...', '...KHHHHHHHHK...')
+  right = @(
+    '................', '................', '.....KKKKK......', '....KHHHHHK.....', '...KHHHSSSK.....',
+    '...KHHSSESK.....', '...KHHSSSSSK....', '...KHHSSSsK.....', '...KHHKSSK......', '...KHHKKSKK.....')
+}
+# her hair falls over her shoulders and upper back
+$greenHair = @{
+  down = @{ 10 = '..KHHXXXXXXHHK..'; 11 = '..KHKXXXXXXKHK..' }
+  up = @{ 10 = '..KXHHHHHHHHXK..'; 11 = '..KXKHHHHHHKXK..' }
+  right = @{ 10 = '...KHKXXXXK.....' }
+}
+$greenBase = @{}
+foreach ($facing in @('down', 'up', 'right')) {
+  $greenBase[$facing] = Frame (@($greenHeads[$facing]) + @($normalBody[$facing])) $greenHair[$facing]
+}
+Write-Sheet 'hero_green' (Hero-Animations $greenBase $normalPoses) (New-Palette "$heroCommon H #3b2212 h #26150a X #3ca050 x #2c7a3c")
+
+# ---------- the yellow hero (lanky build): sandy hair, moustache ----------
+$yellowHeads = @{
+  down = @(
+    '.....KKKKKK.....', '....KHHHHHHK....', '....KHSSSSHK....', '....KSESSESK....', '....KSSSSSSK....',
+    '....KShhhhSK....', '....KSSSSSSK....', '.....KSSSSK.....', '......KSSK......', '.....KKSSKK.....')
+  up = @(
+    '.....KKKKKK.....', '....KHHHHHHK....', '....KHHHHHHK....', '....KHHHHHHK....', '....KHHHHHHK....',
+    '....KhHHHHhK....', '.....KSSSSK.....', '.....KSSSSK.....', '......KSSK......', '.....KKSSKK.....')
+  right = @(
+    '.....KKKKK......', '....KHHHHHK.....', '....KHHSSSK.....', '....KHSSESK.....', '....KHSSSSSK....',
+    '....KSShhhK.....', '....KSSSSSK.....', '.....KSSSK......', '......KSK.......', '......KSK.......')
+}
+$yellowBase = @{}
+foreach ($facing in @('down', 'up', 'right')) { $yellowBase[$facing] = @($yellowHeads[$facing]) + @($lankyBody[$facing]) }
+Write-Sheet 'hero_yellow' (Hero-Animations $yellowBase (Lanky-Poses $normalPoses)) (New-Palette "$heroCommon H #a98348 h #7a5a2c X #e0b830 x #b08f20")

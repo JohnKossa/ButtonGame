@@ -701,14 +701,23 @@ pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ct
 		ability_plot.render(canvas, background_texture, ctx);
 		ability_plot.render_icon(canvas, ctx, icons);
 	}
-	for player in &ctx.players{
-		player.render(canvas, background_texture, ctx);
+	//heroes and zombies together, from the top of the screen down, so whoever is nearer the
+	//bottom overlaps whoever is behind them
+	enum Character<'c>{ Hero(&'c BattlePlayerContext), Zombie(&'c Enemy) }
+	let mut characters: Vec<(i32, Character)> = ctx.players.iter()
+		.filter(|player| player.is_alive())
+		.map(|player| (player.game_coord.y, Character::Hero(player)))
+		.chain(visible_enemies(ctx, &visible_squares, debug.fog_of_war).into_iter().map(|enemy| (enemy.pos.y, Character::Zombie(enemy))))
+		.collect();
+	characters.sort_by_key(|(y, _)| *y);
+	for (_, character) in &characters{
+		match character{
+			Character::Hero(player) => player.render_sprite(canvas, ctx, sprites),
+			Character::Zombie(enemy) => enemy.render_sprite(canvas, ctx, sprites),
+		}
 	}
-	//draw from the top of the screen down, so nearer zombies overlap the ones behind them
-	let mut zombies = visible_enemies(ctx, &visible_squares, debug.fog_of_war);
-	zombies.sort_by_key(|enemy| enemy.pos.y);
-	for enemy in zombies{
-		enemy.render_sprite(canvas, ctx, sprites);
+	for player in &ctx.players{
+		player.render_effects(canvas, ctx);
 	}
 	render_aiming(canvas, ctx, &visible_squares, canvas_size);
 	for arrow in &ctx.friendly_projectiles{
@@ -3170,5 +3179,93 @@ mod zombie_sprite_tests {
 		battle.zombie_attacks(false);
 		assert_eq!(battle.enemies[0].snapped_facing_vector, Direction::West);
 		assert!(battle.enemies[0].attack_anim > 0);
+	}
+}
+
+#[cfg(test)]
+mod hero_sprite_tests {
+	use super::*;
+	use crate::battle_objects::sprites::{self, *};
+	use crate::game_context::Player;
+
+	fn hero_facing(facing: Direction) -> BattlePlayerContext{
+		let mut player = BattlePlayerContext::new(DeviceId::Keyboard, 0);
+		player.snapped_facing_vector = facing;
+		player
+	}
+
+	#[test]
+	fn each_state_shows_its_animation_row_for_the_facing(){
+		let west = sprites::facing_row(Direction::West);
+		let mut player = hero_facing(Direction::West);
+		let cases = [
+			(PlayerState::Standing, HERO_STAND_ROW),
+			(PlayerState::Running, HERO_WALK_ROW),
+			(PlayerState::MeleeAttacking(0, 12), HERO_MELEE_ROW),
+			(PlayerState::RangeTargeting, HERO_RANGED_ROW),
+			(PlayerState::RangeAttacking(0, 18), HERO_RANGED_ROW),
+			(PlayerState::BuildPlacing(1, 45), HERO_BUILD_ROW),
+			(PlayerState::Repairing(1, 45), HERO_REPAIR_ROW),
+			(PlayerState::Healing(1, 30), HERO_HEAL_ROW),
+			(PlayerState::ButtonPressing(1, 75), HERO_HEAL_ROW),
+			(PlayerState::Learning(ActionButton::Primary, 3, 30), HERO_STAND_ROW),
+		];
+		for (state, row) in cases{
+			player.state = state;
+			assert_eq!(player.sprite_cell().1, row + west, "{:?}", state);
+		}
+	}
+
+	#[test]
+	fn melee_plays_windup_slash_recover_across_the_recovery(){
+		let mut player = hero_facing(Direction::South);
+		let max = 12;
+		let frames: Vec<u32> = (0..max).map(|cur| { player.state = PlayerState::MeleeAttacking(cur, max); player.sprite_cell().0 }).collect();
+		assert_eq!(frames, vec![0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2]);
+	}
+
+	#[test]
+	fn aiming_holds_the_drawn_bow_then_release_then_lowered(){
+		let mut player = hero_facing(Direction::South);
+		player.state = PlayerState::RangeTargeting;
+		assert_eq!(player.sprite_cell().0, 0);
+		player.state = PlayerState::RangeAttacking(0, 18);
+		assert_eq!(player.sprite_cell().0, 1);
+		player.state = PlayerState::RangeAttacking(10, 18);
+		assert_eq!(player.sprite_cell().0, 2);
+	}
+
+	#[test]
+	fn looping_actions_alternate_their_two_frames_and_press_holds_hands_out(){
+		let mut player = hero_facing(Direction::South);
+		let frames: Vec<u32> = [0, 7, 8, 15, 16].iter().map(|&cur| { player.state = PlayerState::BuildPlacing(cur, 45); player.sprite_cell().0 }).collect();
+		assert_eq!(frames, vec![0, 0, 1, 1, 0]);
+		for cur in [1, 20, 60]{
+			player.state = PlayerState::ButtonPressing(cur, 75);
+			assert_eq!(player.sprite_cell().0, 0, "pressing never shows the sparkle frame");
+		}
+	}
+
+	#[test]
+	fn running_steps_through_the_walk_cycle(){
+		let mut game = {
+			let mut battle = BattleContext::new(DeviceId::Keyboard);
+			battle.state = BattleState::Live;
+			GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), debug: DebugSettings::default() }
+		};
+		let mut input = InputManager::new();
+		let mut sound = SoundManager::new();
+		input.input_for_test(DeviceId::Keyboard).dpad_left = true;
+		let mut columns = Vec::new();
+		for _ in 0..(HERO_WALK_FRAME_TICKS * 4){
+			BattleContext::handle_tick(&mut game, &input, &mut sound);
+			let GameContext::Battle(battle) = &game.phase else { panic!() };
+			columns.push(battle.players[0].sprite_cell().0);
+		}
+		let GameContext::Battle(battle) = &game.phase else { panic!() };
+		assert_eq!(battle.players[0].snapped_facing_vector, Direction::West);
+		for frame in 0..WALK_FRAMES{
+			assert!(columns.contains(&frame), "walk frame {} never shown: {:?}", frame, columns);
+		}
 	}
 }

@@ -1,13 +1,13 @@
-use sdl2::render::{Texture, WindowCanvas};
-use sdl2::rect::{Point, Rect};
+use sdl2::render::WindowCanvas;
+use sdl2::rect::Rect;
 use sdl2::pixels::Color;
 use crate::battle_objects::buildables::{edge_rect, WallSegment};
 use crate::battle_objects::coordinates::{Direction, GameCoord, GridCoord};
 use crate::input::DeviceId;
 use crate::tuning;
-use crate::screens::battle::{ActionButton, BattleContext, BattleRenderable};
+use crate::battle_objects::sprites::{self, Sprites};
+use crate::screens::battle::{ActionButton, BattleContext};
 use crate::utils::collisions::line_to_square_intersect;
-use crate::utils::render_utils::render_progress_bar;
 
 #[derive(Clone, Copy)]
 pub struct BattlePlayerContext{
@@ -27,6 +27,8 @@ pub struct BattlePlayerContext{
 	/// Movement left over from earlier ticks that didn't add up to a whole unit yet, so slow
 	/// and diagonal movement isn't lost to rounding
 	pub move_remainder: (f32, f32),
+	/// Ticks spent moving, for stepping through walk frames
+	pub walk_ticks: u32,
 }
 
 pub const MAX_PLAYERS: usize = 4;
@@ -45,6 +47,7 @@ impl BattlePlayerContext{
 			health: (tuning::PLAYER_MAX_HEALTH, tuning::PLAYER_MAX_HEALTH),
 			slot,
 			move_remainder: (0.0, 0.0),
+			walk_ticks: 0,
 		}
 	}
 
@@ -57,6 +60,7 @@ impl BattlePlayerContext{
 		self.game_coord.x += whole_x as i32;
 		self.game_coord.y += whole_y as i32;
 		self.move_remainder = (x - whole_x, y - whole_y);
+		self.walk_ticks += 1;
 	}
 
 	pub fn is_alive(&self) -> bool{
@@ -174,29 +178,6 @@ impl BattlePlayerContext{
 		3.0
 	}
 
-	fn display_corners(&self, width: u32, scale_factor: f32, center_point: GameCoord, window_dimensions:(u32, u32)) -> (Point, Point, Point, Point){
-		let top_left = GameCoord{x: self.game_coord.x - width as i32/2, y: self.game_coord.y - width as i32/2};
-		let top_right = GameCoord{x: self.game_coord.x + width as i32/2, y: self.game_coord.y - width as i32/2};
-		let bottom_left = GameCoord{x: self.game_coord.x - width as i32/2, y: self.game_coord.y + width as i32/2};
-		let bottom_right = GameCoord{x: self.game_coord.x + width as i32/2, y: self.game_coord.y + width as i32/2};
-		(
-			top_left.to_display_coord(center_point, scale_factor, window_dimensions),
-			top_right.to_display_coord(center_point, scale_factor, window_dimensions),
-			bottom_left.to_display_coord(center_point, scale_factor, window_dimensions),
-			bottom_right.to_display_coord(center_point, scale_factor, window_dimensions)
-		)
-	}
-
-	fn edge_coords(&self, width: u32, scale_factor: f32, center_point: GameCoord, window_dimensions: (u32, u32)) -> (Point, Point){
-		let corners = self.display_corners(width, scale_factor, center_point, window_dimensions);
-		match self.snapped_facing_vector {
-			Direction::North => (corners.0, corners.1),
-			Direction::South => (corners.2, corners.3),
-			Direction::West => (corners.0, corners.2),
-			Direction::East => (corners.1, corners.3),
-		}
-	}
-
 	pub fn has_vision(&self) -> bool{
 		matches!(self.ability_primary, Ability::Vision) || matches!(self.ability_secondary, Ability::Vision)
 	}
@@ -247,27 +228,61 @@ impl BattlePlayerContext{
 	}
 }
 
-impl BattleRenderable for BattlePlayerContext{
-	fn render(&self, canvas: &mut WindowCanvas, _background_texture: &Texture, ctx: &BattleContext){
+impl BattlePlayerContext{
+	/// Which cell of this player's hero sprite sheet to draw now, as (column, row)
+	pub fn sprite_cell(&self) -> (u32, u32){
+		let facing = sprites::facing_row(self.snapped_facing_vector);
+		let looping = |ticks: u32| (ticks / sprites::HERO_ACTION_FRAME_TICKS) % 2;
+		match self.state{
+			PlayerState::Standing | PlayerState::Learning(_, _, _) | PlayerState::BuildChoosing | PlayerState::Dead(_) =>
+				(0, sprites::HERO_STAND_ROW + facing),
+			PlayerState::Running =>
+				((self.walk_ticks / sprites::HERO_WALK_FRAME_TICKS) % sprites::WALK_FRAMES, sprites::HERO_WALK_ROW + facing),
+			PlayerState::MeleeAttacking(cur, max) =>
+				((cur * sprites::ATTACK_FRAMES / max.max(1)).min(sprites::ATTACK_FRAMES - 1), sprites::HERO_MELEE_ROW + facing),
+			//aiming holds the drawn bow; after release, the loosed string then the lowered bow
+			PlayerState::RangeTargeting => (0, sprites::HERO_RANGED_ROW + facing),
+			PlayerState::RangeAttacking(cur, max) =>
+				(if cur < max / 3 { 1 } else { 2 }, sprites::HERO_RANGED_ROW + facing),
+			PlayerState::BuildPlacing(cur, _) => (looping(cur), sprites::HERO_BUILD_ROW + facing),
+			PlayerState::Repairing(cur, _) => (looping(cur), sprites::HERO_REPAIR_ROW + facing),
+			PlayerState::Healing(cur, _) => (looping(cur), sprites::HERO_HEAL_ROW + facing),
+			//pressing the button reuses heal's hands-out pose, without the sparkles
+			PlayerState::ButtonPressing(_, _) => (0, sprites::HERO_HEAL_ROW + facing),
+		}
+	}
+
+	/// Draw this player's hero sprite. Its feet sit on the player's body square, so the sprite
+	/// stands in the player's tile and pokes up into the one above.
+	pub fn render_sprite(&self, canvas: &mut WindowCanvas, ctx: &BattleContext, sprites: &Sprites){
 		if !self.is_alive(){
 			//dead players are off the field until they respawn
+			return;
+		}
+		let camera = &ctx.camera_state;
+		let (column, row) = self.sprite_cell();
+		let source = Rect::new((column * sprites::CELL_WIDTH) as i32, (row * sprites::CELL_HEIGHT) as i32, sprites::CELL_WIDTH, sprites::CELL_HEIGHT);
+		let screen = self.sprite_top_left().to_display_coord(camera.pos, camera.scale, canvas.output_size().unwrap());
+		let destination = Rect::new(screen.x, screen.y, (sprites::CELL_WIDTH as f32 * camera.scale).round() as u32, (sprites::CELL_HEIGHT as f32 * camera.scale).round() as u32);
+		canvas.copy(sprites.hero(self.slot), Some(source), Some(destination)).unwrap();
+	}
+
+	/// World position of the top-left corner of the player's sprite
+	fn sprite_top_left(&self) -> GameCoord{
+		let half_body = BattlePlayerContext::width() as i32 / 2;
+		GameCoord{x: self.game_coord.x - half_body, y: self.game_coord.y + half_body - sprites::CELL_HEIGHT as i32}
+	}
+
+	/// Things drawn over the characters: the edge being built on or repaired, the melee swing
+	/// flash, and a progress bar above the head for anything with a bar
+	pub fn render_effects(&self, canvas: &mut WindowCanvas, ctx: &BattleContext){
+		if !self.is_alive(){
 			return;
 		}
 		let player = self;
 		let camera = &ctx.camera_state;
 		let canvas_size = canvas.output_size().unwrap();
-		let player_rect = Rect::from_center(
-			player.game_coord.to_display_coord(
-				camera.pos,
-				camera.scale,
-				canvas.output_size().unwrap()),
-			(camera.scale * BattlePlayerContext::width() as f32) as u32,
-			(camera.scale * BattlePlayerContext::width() as f32) as u32);
-		let player_facing_indicator_points = player.edge_coords(BattlePlayerContext::width(), camera.scale, camera.pos, canvas_size);
-		//body colour identifies the player; the progress bar shows what they are doing
 		let player_color = player.color();
-		canvas.set_draw_color(player_color);
-		canvas.fill_rect(player_rect).unwrap();
 		//while building or repairing, outline the edge being worked on
 		if matches!(player.state, PlayerState::BuildPlacing(_, _) | PlayerState::Repairing(_, _)){
 			let (start, end) = player.build_target();
@@ -293,46 +308,24 @@ impl BattleRenderable for BattlePlayerContext{
 				}
 			}
 		}
-		let mut render_progress = |cur, max| {
-			render_progress_bar(
-				canvas,
-				player_rect.x(),
-				player_rect.y(),
-				player_rect.width(),
-				player_rect.height(),
-				(cur as usize, max as usize)
-			);
+		let progress = match player.state{
+			PlayerState::Learning(_, cur, max) | PlayerState::ButtonPressing(cur, max)
+			| PlayerState::BuildPlacing(cur, max) | PlayerState::Repairing(cur, max) | PlayerState::Healing(cur, max) => Some((cur, max)),
+			_ => None,
 		};
-		match player.state {
-			PlayerState::Learning(_, cur, max) => {
-				render_progress(cur, max);
-			},
-			PlayerState::Standing => {}
-			PlayerState::Running => {}
-			PlayerState::MeleeAttacking(cur, max) => {
-				render_progress(cur, max);
-			}
-			PlayerState::RangeTargeting => {}
-			PlayerState::RangeAttacking(cur, max) => {
-				render_progress(cur, max);
-			}
-			PlayerState::ButtonPressing(cur, max) => {
-				render_progress(cur, max);
-			}
-			PlayerState::BuildChoosing => {}
-			PlayerState::BuildPlacing(cur, max) => {
-				render_progress(cur, max);
-			}
-			PlayerState::Repairing(cur, max) => {
-				render_progress(cur, max);
-			}
-			PlayerState::Healing(cur, max) => {
-				render_progress(cur, max);
-			}
-			PlayerState::Dead(_) => {}
+		if let Some((cur, max)) = progress{
+			//a thin bar just above the head
+			let top_left = self.sprite_top_left();
+			let bar_origin = GameCoord{x: top_left.x, y: top_left.y - 4};
+			let origin = bar_origin.to_display_coord(camera.pos, camera.scale, canvas_size);
+			let width = (sprites::CELL_WIDTH as f32 * camera.scale).round() as u32;
+			let height = (3.0 * camera.scale).round().max(2.0) as u32;
+			canvas.set_draw_color(Color::RGB(30, 30, 30));
+			canvas.fill_rect(Rect::new(origin.x, origin.y, width, height)).unwrap();
+			let filled = (width as f32 * cur as f32 / max.max(1) as f32).min(width as f32) as u32;
+			canvas.set_draw_color(Color::WHITE);
+			canvas.fill_rect(Rect::new(origin.x, origin.y, filled, height)).unwrap();
 		}
-		canvas.set_draw_color(Color::MAGENTA);
-		canvas.draw_line(player_facing_indicator_points.0, player_facing_indicator_points.1).unwrap();
 	}
 }
 
