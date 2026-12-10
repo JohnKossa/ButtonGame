@@ -10,9 +10,9 @@ mod utils;
 use std::time::{Duration, Instant};
 use sdl2::image::{LoadTexture};
 
-use input::{InputState, ControllerSettings, read_input_event};
+use input::{InputManager, ControllerSettings};
 use sound_manager::SoundManager;
-use game_context::{GameContext, GameObject, Player};
+use game_context::{GameContext, GameObject};
 use crate::screens::start::StartScreenContext;
 
 static TICK_RATE: u32 = 30;
@@ -24,7 +24,6 @@ fn main() {
 		.expect("Unable to create game controller subsystem");
 	let video_subsystem = sdl_context.video().expect("Unable to initialize sdl video context");
 	let mut my_sound_manager = SoundManager::new();
-	let _controller = controller_subsystem.open(0);
 	let controller_settings = ControllerSettings::new();
 	let window = video_subsystem.window("Button Game", 1080, 720)
 		.position_centered()
@@ -43,25 +42,24 @@ fn main() {
 	let mut events = sdl_context.event_pump()
 		.expect("Unable to initialize sdl event pump");
 	let target_frame_duration = Duration::from_millis(1000 / TICK_RATE as u64);
-	let mut input_state = InputState::new();
+	let mut input_manager = InputManager::new();
 
 	let mut game_obj = GameObject{
 		phase: GameContext::StartScreen(StartScreenContext::new()),
-		player: Some(Player{})
+		player: None
 
 	};
 
 	'mainloop: loop {
 		let frame_start = Instant::now();
 		for event in events.poll_iter() {
-			read_input_event(&mut input_state, &controller_settings, &event);
+			input_manager.read_event(&controller_subsystem, &controller_settings, &event);
 		}
-		//println!("{:?}", input_state);
-		if input_state.shutdown{
+		if input_manager.shutdown{
 			break 'mainloop;
 		}
 
-		game_obj.handle_tick(&input_state, &mut my_sound_manager);
+		game_obj.handle_tick(&input_manager, &mut my_sound_manager);
 		game_obj.render(&mut canvas, &background_texture);
 
 		// Sleep if we finished this frame early, so we lock to the desired framerate

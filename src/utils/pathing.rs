@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
-use crate::battle_objects::buildables::Wall;
+use crate::battle_objects::buildables::WallSegment;
 use crate::battle_objects::coordinates::GridCoord;
 
 #[derive(Clone, Copy)]
@@ -33,7 +33,7 @@ impl Ord for PathingNode{
 pub fn path_to(
 	from: GridCoord,
 	to: GridCoord,
-	walls: &Vec<Wall>,
+	walls: &Vec<WallSegment>,
 	blocked_squares: &Vec<GridCoord>,
 ) -> Option<Vec<GridCoord>> {
 	let mut loop_iterations = 0;
@@ -54,7 +54,7 @@ pub fn path_to(
 		let mut connected = Vec::new();
 		let directions = [square.to_north(1), square.to_south(1), square.to_west(1), square.to_east(1)];
 		for &dir in directions.iter() {
-			if !blocked_squares.contains(&dir) && !walls.iter().any(|wall| wall.is_blocking(square, dir)) {
+			if !blocked_squares.contains(&dir) && !walls.iter().any(|wall| wall.variant.blocks_zombies() && wall.is_blocking(square, dir)) {
 				connected.push(dir);
 			}
 		}

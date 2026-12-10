@@ -1,8 +1,8 @@
 use sdl2::pixels::Color;
 use sdl2::rect::{Rect};
 use sdl2::render::{WindowCanvas, Texture, BlendMode};
-use crate::game_context::{GameContext, GameObject};
-use crate::input::{InputState};
+use crate::game_context::{GameContext, GameObject, Player};
+use crate::input::InputManager;
 use crate::screens::battle::BattleContext;
 use crate::sound_manager::SoundManager;
 use crate::utils::render_utils::render_text;
@@ -26,7 +26,7 @@ impl StartScreenContext{
 		}
 	}
 
-	pub fn handle_tick(game_obj: &mut GameObject, input_state: &InputState, _sound_manager: &mut SoundManager){
+	pub fn handle_tick(game_obj: &mut GameObject, input_manager: &InputManager, _sound_manager: &mut SoundManager){
 		let GameContext::StartScreen(start_screen_context) = game_obj.phase else { unreachable!("Game object is not in StartScreen phase") };
 		match start_screen_context.state {
 			StartScreenState::FadeIn(a, b) if a == b => {
@@ -36,11 +36,13 @@ impl StartScreenContext{
 			StartScreenState::FadeIn(a,b) => {
 				game_obj.phase = GameContext::StartScreen(StartScreenContext{state: StartScreenState::FadeIn(a+1, b)})
 			},
-			StartScreenState::Waiting => match input_state.btn_start{
-				true => {
+			StartScreenState::Waiting => match input_manager.device_pressing_start(){
+				// Whoever presses Start on the title screen becomes player 1
+				Some(device) => {
+					game_obj.player = Some(Player{device});
 					game_obj.phase = GameContext::StartScreen(StartScreenContext{state: StartScreenState::FadeOut(0,30)})
 				},
-				false => (),
+				None => (),
 			},
 			StartScreenState::FadeOut(a,b) if a==b => {
 				game_obj.phase = GameContext::Battle(BattleContext::from_game_object(game_obj))

@@ -1,11 +1,15 @@
+use std::collections::HashMap;
 use sdl2::event::Event;
 use sdl2::keyboard::Keycode;
-use sdl2::controller::{Axis, Button};
+use sdl2::controller::{Axis, Button, GameController};
+use sdl2::GameControllerSubsystem;
 
-#[derive(Debug)]
-pub enum ControllerType{
+/// One physical input device. Each device drives at most one player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeviceId{
 	Keyboard,
-	Gamepad
+	/// SDL joystick instance id. SDL assigns a new id if the controller is unplugged and plugged back in.
+	Gamepad(u32),
 }
 
 pub struct ControllerSettings{
@@ -26,7 +30,6 @@ impl ControllerSettings{
 
 #[derive(Debug)]
 pub struct InputState{
-	pub device: ControllerType,
 	pub left_x_pos: i16,
 	pub left_y_pos: i16,
 	pub right_x_pos: i16,
@@ -47,12 +50,10 @@ pub struct InputState{
 	pub btn_back: bool,
 	pub left_stick: bool,
 	pub right_stick: bool,
-	pub shutdown: bool,
 }
 impl InputState{
-	pub fn new() -> InputState{
+	pub const fn new() -> InputState{
 		InputState{
-			device: ControllerType::Keyboard,
 			left_x_pos: 0,
 			left_y_pos: 0,
 			right_x_pos: 0,
@@ -73,8 +74,72 @@ impl InputState{
 			btn_back: false,
 			left_stick: false,
 			right_stick: false,
-			shutdown: false
 		}
+	}
+}
+
+/// Input for a device that isn't connected: nothing pressed. Its player stands idle.
+static NO_INPUT: InputState = InputState::new();
+
+/// Tracks input separately for the keyboard and for each connected gamepad.
+pub struct InputManager{
+	devices: HashMap<DeviceId, InputState>,
+	/// Open controller handles. SDL stops sending a controller's events once its handle is dropped.
+	controllers: HashMap<u32, GameController>,
+	pub shutdown: bool,
+}
+
+impl InputManager{
+	pub fn new() -> InputManager{
+		let mut devices = HashMap::new();
+		devices.insert(DeviceId::Keyboard, InputState::new());
+		InputManager{ devices, controllers: HashMap::new(), shutdown: false }
+	}
+
+	/// Current input for a device. A disconnected device reads as no input.
+	pub fn get(&self, device: DeviceId) -> &InputState{
+		self.devices.get(&device).unwrap_or(&NO_INPUT)
+	}
+
+	/// The first connected device currently holding Start, if any.
+	pub fn device_pressing_start(&self) -> Option<DeviceId>{
+		self.devices.iter().find(|(_, state)| state.btn_start).map(|(id, _)| *id)
+	}
+
+	pub fn read_event(&mut self, controller_subsystem: &GameControllerSubsystem, controller_settings: &ControllerSettings, event: &Event){
+		match event {
+			Event::KeyDown {keycode: Some(Keycode::Escape), .. } | Event::Quit { .. } => { self.shutdown = true; },
+			Event::KeyDown {keycode: Some(code), .. } => set_key(self.device_mut(DeviceId::Keyboard), *code, true),
+			Event::KeyUp {keycode: Some(code), .. } => set_key(self.device_mut(DeviceId::Keyboard), *code, false),
+			Event::ControllerAxisMotion { which, axis, value, .. } => {
+				set_axis(self.device_mut(DeviceId::Gamepad(*which)), controller_settings, *axis, *value);
+			},
+			Event::ControllerButtonDown { which, button, .. } => set_button(self.device_mut(DeviceId::Gamepad(*which)), *button, true),
+			Event::ControllerButtonUp { which, button, .. } => set_button(self.device_mut(DeviceId::Gamepad(*which)), *button, false),
+			// SDL also sends this at startup for controllers that are already plugged in.
+			// `which` is the joystick index here, not the instance id.
+			Event::ControllerDeviceAdded { which, .. } => {
+				match controller_subsystem.open(*which) {
+					Ok(controller) => {
+						let id = controller.instance_id();
+						println!("Controller added: {} (id {})", controller.name(), id);
+						self.devices.insert(DeviceId::Gamepad(id), InputState::new());
+						self.controllers.insert(id, controller);
+					},
+					Err(e) => println!("Couldn't open controller {}: {}", which, e),
+				}
+			},
+			Event::ControllerDeviceRemoved { which, .. } => {
+				println!("Controller removed (id {})", which);
+				self.controllers.remove(which);
+				self.devices.remove(&DeviceId::Gamepad(*which));
+			},
+			_ => {}
+		}
+	}
+
+	fn device_mut(&mut self, device: DeviceId) -> &mut InputState{
+		self.devices.entry(device).or_insert_with(InputState::new)
 	}
 }
 
@@ -98,104 +163,52 @@ pub fn get_player_intent_vector(input: &InputState) -> Option<f32>{
 	}
 }
 
-pub fn read_input_event(input: &mut InputState, controller_settings: &ControllerSettings, event: &Event){
-	match event {
-		Event::KeyDown {keycode: Some(Keycode::Escape), .. } | Event::Quit { .. } => {input.shutdown = true;},
-		Event::KeyDown {keycode: Some(code),..} => {
-			input.device = ControllerType::Keyboard;
-			match code{
-				&Keycode::W => { input.dpad_up = true }
-				&Keycode::A => { input.dpad_left = true },
-				&Keycode::D => { input.dpad_right = true },
-				&Keycode::S => { input.dpad_down = true },
-				&Keycode::I => { input.btn_up = true },
-				&Keycode::J => { input.btn_left = true },
-				&Keycode::K => { input.btn_down = true },
-				&Keycode::L => { input.btn_right = true },
-				&Keycode::E => { input.left_shoulder = true },
-				&Keycode::U => { input.right_shoulder = true },
-				&Keycode::Return => { input.btn_start = true },
-				_ => ()
-			}
-		},
-		Event::KeyUp {keycode: Some(code),..} => {
-			input.device = ControllerType::Keyboard;
-			match code{
-				&Keycode::W => { input.dpad_up = false },
-				&Keycode::A => { input.dpad_left = false },
-				&Keycode::D => { input.dpad_right = false },
-				&Keycode::S => { input.dpad_down = false },
-				&Keycode::I => { input.btn_up = false },
-				&Keycode::J => { input.btn_left = false },
-				&Keycode::K => { input.btn_down = false },
-				&Keycode::L => { input.btn_right = false },
-				&Keycode::E => { input.left_shoulder = false },
-				&Keycode::U => { input.right_shoulder = false },
-				&Keycode::Return => { input.btn_start = false },
-				_ => ()
-			};
-		},
-		Event::ControllerAxisMotion { axis, value: val, .. } => {
-			input.device = ControllerType::Gamepad;
-			let dead_zone = controller_settings.dead_zone;
-			match (axis, val) {
-				(Axis::LeftX, val) if val < &dead_zone && val > &-dead_zone => { input.left_x_pos = 0;},
-				(Axis::LeftX, val) => {input.left_x_pos = *val;},
-				(Axis::LeftY, val) if val < &dead_zone && val > &-dead_zone => { input.left_y_pos = 0;},
-				(Axis::LeftY, val) => {input.left_y_pos = *val;},
-				(Axis::RightX, val) if val < &dead_zone && val > &-dead_zone => { input.right_x_pos = 0;},
-				(Axis::RightX, val) => {input.right_x_pos = *val;},
-				(Axis::RightY, val) if val < &dead_zone && val > &-dead_zone => { input.right_y_pos = 0;},
-				(Axis::RightY, val) => {input.right_y_pos = *val;},
-				(Axis::TriggerLeft, val) if val < &dead_zone && val > &-dead_zone => { input.trig_left_pos = 0;},
-				(Axis::TriggerLeft, val) => {input.trig_left_pos = *val;},
-				(Axis::TriggerRight, val) if val < &dead_zone && val > &-dead_zone => { input.trig_right_pos = 0;},
-				(Axis::TriggerRight, val) => {input.trig_right_pos = *val;},
-			}
-		}
-		Event::ControllerButtonDown { button, .. } => {
-			input.device = ControllerType::Gamepad;
-			match button {
-				Button::A =>             { input.btn_down = true },
-				Button::X =>             { input.btn_left = true },
-				Button::Y =>             { input.btn_up = true },
-				Button::B =>             { input.btn_right = true },
-				Button::LeftShoulder =>  { input.left_shoulder = true },
-				Button::RightShoulder => { input.right_shoulder = true },
-				Button::DPadDown =>      { input.dpad_down = true },
-				Button::DPadLeft =>      { input.dpad_left = true },
-				Button::DPadRight =>     { input.dpad_right = true },
-				Button::DPadUp =>        { input.dpad_up = true },
-				Button::Start =>         { input.btn_start = true },
-				Button::Back =>          { input.btn_back = true },
-				Button::LeftStick =>     { input.left_stick = true },
-				Button::RightStick =>    { input.right_stick = true },
-				_ => ()
-			}
-		},
-		Event::ControllerButtonUp { button, .. } => {
-			input.device = ControllerType::Gamepad;
-			match button{
-				Button::A =>             { input.btn_down = false },
-				Button::X =>             { input.btn_left = false },
-				Button::Y =>             { input.btn_up = false },
-				Button::B =>             { input.btn_right = false },
-				Button::LeftShoulder =>  { input.left_shoulder = false },
-				Button::RightShoulder => { input.right_shoulder = false },
-				Button::DPadDown =>      { input.dpad_down = false },
-				Button::DPadLeft =>      { input.dpad_left = false },
-				Button::DPadRight =>     { input.dpad_right = false },
-				Button::DPadUp =>        { input.dpad_up = false },
-				Button::Start =>         { input.btn_start = false },
-				Button::Back =>          { input.btn_back = false },
-				Button::LeftStick =>     { input.left_stick = false },
-				Button::RightStick =>    { input.right_stick = false },
-				_ => ()
-			}
-		},
-		Event::ControllerDeviceAdded { .. } => { println!("Controller added"); },
-		Event::ControllerDeviceRemoved { .. } => { println!("Controller removed"); },
-		_ => {}
+fn set_key(input: &mut InputState, code: Keycode, down: bool){
+	match code{
+		Keycode::W => input.dpad_up = down,
+		Keycode::A => input.dpad_left = down,
+		Keycode::D => input.dpad_right = down,
+		Keycode::S => input.dpad_down = down,
+		Keycode::I => input.btn_up = down,
+		Keycode::J => input.btn_left = down,
+		Keycode::K => input.btn_down = down,
+		Keycode::L => input.btn_right = down,
+		Keycode::E => input.left_shoulder = down,
+		Keycode::U => input.right_shoulder = down,
+		Keycode::Return => input.btn_start = down,
+		_ => ()
 	}
 }
 
+fn set_axis(input: &mut InputState, controller_settings: &ControllerSettings, axis: Axis, val: i16){
+	let dead_zone = controller_settings.dead_zone;
+	let val = if val < dead_zone && val > -dead_zone { 0 } else { val };
+	match axis {
+		Axis::LeftX => input.left_x_pos = val,
+		Axis::LeftY => input.left_y_pos = val,
+		Axis::RightX => input.right_x_pos = val,
+		Axis::RightY => input.right_y_pos = val,
+		Axis::TriggerLeft => input.trig_left_pos = val,
+		Axis::TriggerRight => input.trig_right_pos = val,
+	}
+}
+
+fn set_button(input: &mut InputState, button: Button, down: bool){
+	match button {
+		Button::A => input.btn_down = down,
+		Button::X => input.btn_left = down,
+		Button::Y => input.btn_up = down,
+		Button::B => input.btn_right = down,
+		Button::LeftShoulder => input.left_shoulder = down,
+		Button::RightShoulder => input.right_shoulder = down,
+		Button::DPadDown => input.dpad_down = down,
+		Button::DPadLeft => input.dpad_left = down,
+		Button::DPadRight => input.dpad_right = down,
+		Button::DPadUp => input.dpad_up = down,
+		Button::Start => input.btn_start = down,
+		Button::Back => input.btn_back = down,
+		Button::LeftStick => input.left_stick = down,
+		Button::RightStick => input.right_stick = down,
+		_ => ()
+	}
+}

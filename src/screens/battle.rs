@@ -6,7 +6,7 @@ use sdl2::render::{Texture, WindowCanvas};
 use crate::battle_objects::ability_plots::AbilityPlot;
 use crate::battle_objects::battle_player::Ability::{Armor, Blank, Build, ButtonPress, Heal, MeleeAttack, RangeAttack, Repair, Vision};
 use crate::battle_objects::battle_player::{BattlePlayerContext, PlayerState};
-use crate::battle_objects::buildables::{Wall, Window};
+use crate::battle_objects::buildables::WallSegment;
 use crate::battle_objects::button::Button;
 use crate::battle_objects::camera::CameraState;
 use crate::battle_objects::coordinates::{Direction, GameCoord, GridCoord};
@@ -15,7 +15,7 @@ use crate::battle_objects::hud::Hud;
 use crate::battle_objects::other_player::OtherPlayer;
 use crate::battle_objects::projectiles::FriendlyProjectile;
 use crate::game_context::{GameContext, GameObject};
-use crate::input::{get_player_intent_vector, InputState};
+use crate::input::{get_player_intent_vector, DeviceId, InputManager};
 use crate::sound_manager::SoundManager;
 use crate::utils::collisions::line_to_line_intersect;
 use crate::utils::pathing::path_to;
@@ -35,15 +35,14 @@ pub struct BattleContext{
 	pub camera_state: CameraState,
 	pub button: Button,
 	pub other_players: Vec<OtherPlayer>,
-	pub walls:  Vec<Wall>,
-	pub windows: Vec<Window>,
+	pub walls: Vec<WallSegment>,
 	pub friendly_projectiles: Vec<FriendlyProjectile>,
 	pub enemies: Vec<Enemy>,
 	pub ability_plots : Vec<AbilityPlot>
 }
 
 impl BattleContext{
-	pub fn new() -> BattleContext{
+	pub fn new(player_device: DeviceId) -> BattleContext{
 		BattleContext{
 			state: BattleState::Starting,//TODO change this to starting once we have state transitions
 			round_time: 0,
@@ -54,12 +53,12 @@ impl BattleContext{
 				ability_primary: Blank,
 				ability_secondary: Blank,
 				game_coord: GameCoord{ x:150, y:-150 },
-				snapped_facing_vector: Direction::East
+				snapped_facing_vector: Direction::East,
+				device: player_device,
 			},
 			button: Button::new(),
 			camera_state: CameraState::new(),
 			walls: Vec::new(),
-			windows: Vec::new(),
 			other_players: Vec::new(),
 			friendly_projectiles: Vec::new(),
 			enemies: vec![
@@ -82,8 +81,9 @@ impl BattleContext{
 			],
 		}
 	}
-	pub fn from_game_object(_game_object: &GameObject) -> BattleContext{
-		BattleContext::new()
+	pub fn from_game_object(game_object: &GameObject) -> BattleContext{
+		let device = game_object.player.map(|p| p.device).unwrap_or(DeviceId::Keyboard);
+		BattleContext::new(device)
 		//hydrate from save state if one exists
 	}
 
@@ -138,7 +138,7 @@ impl BattleContext{
 					coord.bottom_right()
 				])
 				.collect::<HashSet<GameCoord>>();
-		let relevant_walls = self.walls.iter().filter(|wall| {
+		let relevant_walls = self.walls.iter().filter(|wall| wall.variant.blocks_sight()).filter(|wall| {
 			let wall_corners = vec![wall.endpoints.0, wall.endpoints.1];
 			wall_corners.iter().any(|corner| all_corners.contains(corner))
 		});
@@ -167,11 +167,12 @@ impl BattleContext{
 		30
 	}
 
-	pub fn handle_tick(game_obj: &mut GameObject, input_state: &InputState, my_sound_manager: &mut SoundManager){
+	pub fn handle_tick(game_obj: &mut GameObject, input_manager: &InputManager, my_sound_manager: &mut SoundManager){
 		let GameContext::Battle(battle_context) = &mut game_obj.phase else {unreachable!("Game object is not in Battle phase")};
 		battle_context.round_time += 1;
 		let learning_timer = battle_context.get_learning_time();
 		let battle_player = &mut battle_context.player;
+		let input_state = input_manager.get(battle_player.device);
 
 		//check collisions
 		let player_grid_corner_coords = [
@@ -181,19 +182,19 @@ impl BattleContext{
 			battle_player.game_coord.to_grid_coord().bottom_left()
 		];
 		//find wall above player if one exists
-		let top_wall: Option<&Wall> = battle_context.walls.iter().find(|wall| {
+		let top_wall: Option<&WallSegment> = battle_context.walls.iter().filter(|wall| wall.variant.blocks_players()).find(|wall| {
 			let wall_corners = (wall.endpoints.0, wall.endpoints.1);
 			return (player_grid_corner_coords[0] == wall_corners.0 && player_grid_corner_coords[1] == wall_corners.1) || (player_grid_corner_coords[0] == wall_corners.1 && player_grid_corner_coords[1] == wall_corners.0);
 		});
-		let right_wall: Option<&Wall> = battle_context.walls.iter().find(|wall| {
+		let right_wall: Option<&WallSegment> = battle_context.walls.iter().filter(|wall| wall.variant.blocks_players()).find(|wall| {
 			let wall_corners = (wall.endpoints.0, wall.endpoints.1);
 			return (player_grid_corner_coords[1] == wall_corners.0 && player_grid_corner_coords[2] == wall_corners.1) || (player_grid_corner_coords[1] == wall_corners.1 && player_grid_corner_coords[2] == wall_corners.0);
 		});
-		let bottom_wall: Option<&Wall> = battle_context.walls.iter().find(|wall| {
+		let bottom_wall: Option<&WallSegment> = battle_context.walls.iter().filter(|wall| wall.variant.blocks_players()).find(|wall| {
 			let wall_corners = (wall.endpoints.0, wall.endpoints.1);
 			return (player_grid_corner_coords[2] == wall_corners.0 && player_grid_corner_coords[3] == wall_corners.1) || (player_grid_corner_coords[2] == wall_corners.1 && player_grid_corner_coords[3] == wall_corners.0);
 		});
-		let left_wall: Option<&Wall> = battle_context.walls.iter().find(|wall| {
+		let left_wall: Option<&WallSegment> = battle_context.walls.iter().filter(|wall| wall.variant.blocks_players()).find(|wall| {
 			let wall_corners = (wall.endpoints.0, wall.endpoints.1);
 			return (player_grid_corner_coords[3] == wall_corners.0 && player_grid_corner_coords[0] == wall_corners.1) || (player_grid_corner_coords[3] == wall_corners.1 && player_grid_corner_coords[0] == wall_corners.0);
 		});
@@ -223,19 +224,19 @@ impl BattleContext{
 				enemy.pos.to_grid_coord().bottom_right(),
 				enemy.pos.to_grid_coord().bottom_left()
 			];
-			let top_wall: Option<&Wall> = battle_context.walls.iter().find(|wall| {
+			let top_wall: Option<&WallSegment> = battle_context.walls.iter().filter(|wall| wall.variant.blocks_zombies()).find(|wall| {
 				let wall_corners = (wall.endpoints.0, wall.endpoints.1);
 				return (enemy_grid_corner_coords[0] == wall_corners.0 && enemy_grid_corner_coords[1] == wall_corners.1) || (enemy_grid_corner_coords[0] == wall_corners.1 && enemy_grid_corner_coords[1] == wall_corners.0);
 			});
-			let right_wall: Option<&Wall> = battle_context.walls.iter().find(|wall| {
+			let right_wall: Option<&WallSegment> = battle_context.walls.iter().filter(|wall| wall.variant.blocks_zombies()).find(|wall| {
 				let wall_corners = (wall.endpoints.0, wall.endpoints.1);
 				return (enemy_grid_corner_coords[1] == wall_corners.0 && enemy_grid_corner_coords[2] == wall_corners.1) || (enemy_grid_corner_coords[1] == wall_corners.1 && enemy_grid_corner_coords[2] == wall_corners.0);
 			});
-			let bottom_wall: Option<&Wall> = battle_context.walls.iter().find(|wall| {
+			let bottom_wall: Option<&WallSegment> = battle_context.walls.iter().filter(|wall| wall.variant.blocks_zombies()).find(|wall| {
 				let wall_corners = (wall.endpoints.0, wall.endpoints.1);
 				return (enemy_grid_corner_coords[2] == wall_corners.0 && enemy_grid_corner_coords[3] == wall_corners.1) || (enemy_grid_corner_coords[2] == wall_corners.1 && enemy_grid_corner_coords[3] == wall_corners.0);
 			});
-			let left_wall: Option<&Wall> = battle_context.walls.iter().find(|wall| {
+			let left_wall: Option<&WallSegment> = battle_context.walls.iter().filter(|wall| wall.variant.blocks_zombies()).find(|wall| {
 				let wall_corners = (wall.endpoints.0, wall.endpoints.1);
 				return (enemy_grid_corner_coords[3] == wall_corners.0 && enemy_grid_corner_coords[0] == wall_corners.1) || (enemy_grid_corner_coords[3] == wall_corners.1 && enemy_grid_corner_coords[0] == wall_corners.0);
 			});
@@ -322,9 +323,8 @@ impl BattleContext{
 							}
 						}
 					},
-					(PlayerState::Standing, facing, primary, secondary) => {
-						println!("Player state: {:?}, direction: {:?}, primary: {}, secondary: {}", battle_player.state, facing, primary, secondary);
-						todo!("Button combo for standing not implemented")
+					(PlayerState::Standing, _, true, true) => {
+						//both action buttons held: ignore until we decide what that should do
 					},
 					(PlayerState::Running, Some(x), false, false) => {
 						//still running
@@ -343,9 +343,9 @@ impl BattleContext{
 					(PlayerState::Running, None, _, _) =>{
 						battle_player.state = PlayerState::Standing;
 					},
-					(PlayerState::Running, facing, primary, secondary) =>{
-						println!("Player state: {:?}, direction: {:?}, primary: {}, secondary: {}", battle_player.state, facing, primary, secondary);
-						todo!("Button combo for running not implemented")
+					(PlayerState::Running, _, true, true) =>{
+						//both action buttons held: stop
+						battle_player.state = PlayerState::Standing;
 					},
 					(PlayerState::Learning(_,_,_),_,false,false) =>{
 						battle_player.state = PlayerState::Standing;
@@ -387,9 +387,9 @@ impl BattleContext{
 						}
 						battle_player.state = PlayerState::Standing;
 					},
-					(PlayerState::Learning(_,_,_),facing, primary, secondary) => {
-						println!("Player state: {:?}, direction: {:?}, primary: {}, secondary: {}", battle_player.state, facing, primary, secondary);
-						todo!("Button combo for learning not implemented")
+					(PlayerState::Learning(_,_,_), _, _, _) => {
+						//switched buttons or pressed both mid-learn: cancel
+						battle_player.state = PlayerState::Standing;
 					},
 					(PlayerState::BuildPlacing(_,_), None, false, false) => {
 						battle_player.state = PlayerState::Standing;
@@ -417,7 +417,7 @@ impl BattleContext{
 								Direction::West => (battle_player.game_coord.to_grid_coord().top_left(), battle_player.game_coord.to_grid_coord().bottom_left()),
 								Direction::East => (battle_player.game_coord.to_grid_coord().top_right(), battle_player.game_coord.to_grid_coord().bottom_right())
 							};
-							let new_wall = Wall { endpoints: build_endpoints, health: (100, 100) };
+							let new_wall = WallSegment::new(build_endpoints);
 							if battle_context.walls.iter().all(|wall| wall.endpoints != new_wall.endpoints){
 								battle_context.walls.push(new_wall);
 							}
@@ -442,16 +442,16 @@ impl BattleContext{
 								Direction::West => (battle_player.game_coord.to_grid_coord().top_left(), battle_player.game_coord.to_grid_coord().bottom_left()),
 								Direction::East => (battle_player.game_coord.to_grid_coord().top_right(), battle_player.game_coord.to_grid_coord().bottom_right())
 							};
-							let new_wall = Wall { endpoints: build_endpoints, health: (100, 100) };
+							let new_wall = WallSegment::new(build_endpoints);
 							if battle_context.walls.iter().all(|wall| wall.endpoints != new_wall.endpoints){
 								battle_context.walls.push(new_wall);
 							}
 						}
 						battle_player.state = PlayerState::Standing;
 					},
-					(PlayerState::BuildPlacing(_, _), facing, primary, secondary) => {
-						println!("Player state: {:?}, direction: {:?}, primary: {}, secondary: {}", battle_player.state, facing, primary, secondary);
-						todo!("Button combo for build placing not implemented")
+					(PlayerState::BuildPlacing(_, _), _, _, _) => {
+						//switched buttons or pressed both mid-build: cancel
+						battle_player.state = PlayerState::Standing;
 					},
 					(PlayerState::MeleeAttacking(_,_), _, _, _) => {
 						battle_player.state = PlayerState::Standing;
@@ -473,9 +473,9 @@ impl BattleContext{
 						battle_player.state = PlayerState::Standing;
 						//TODO implement
 					},
-					(s,d,a,b)=>{
-						println!("Not Implemented: Player state: {:?}, direction: {:?}, a: {}, b: {}", s, d, a, b);
-						todo!("Not implemented")
+					(PlayerState::RangeAttacking(_,_), _, _, _) | (PlayerState::BuildChoosing, _, _, _) =>{
+						battle_player.state = PlayerState::Standing;
+						//TODO implement
 					},
 				}
 				//TODO handle enemy moves

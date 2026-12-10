@@ -1,7 +1,7 @@
 use sdl2::pixels::Color;
 use sdl2::rect::Rect;
 use sdl2::render::{Texture, WindowCanvas};
-use crate::battle_objects::buildables::Wall;
+use crate::battle_objects::buildables::WallSegment;
 use crate::battle_objects::coordinates::{Direction, GameCoord, GridCoord};
 use crate::screens::battle::{BattleContext, BattleRenderable};
 use crate::utils::collisions::line_to_square_intersect;
@@ -26,8 +26,8 @@ impl Enemy {
 		12
 	}
 
-	pub fn get_collisions(&self, top_wall: Option<&Wall>, right_wall: Option<&Wall>,
-	                      bottom_wall: Option<&Wall>, left_wall: Option<&Wall>
+	pub fn get_collisions(&self, top_wall: Option<&WallSegment>, right_wall: Option<&WallSegment>,
+	                      bottom_wall: Option<&WallSegment>, left_wall: Option<&WallSegment>
 	) -> (bool, bool, bool, bool){
 		let mut collisions = (false, false, false, false);
 		let player_square = ||-> ((i32, i32),u32){

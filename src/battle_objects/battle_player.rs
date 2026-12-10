@@ -1,8 +1,9 @@
 use sdl2::render::{Texture, WindowCanvas};
 use sdl2::rect::{Point, Rect};
 use sdl2::pixels::Color;
-use crate::battle_objects::buildables::Wall;
+use crate::battle_objects::buildables::WallSegment;
 use crate::battle_objects::coordinates::{Direction, GameCoord};
+use crate::input::DeviceId;
 use crate::screens::battle::{ActionButton, BattleContext, BattleRenderable};
 use crate::utils::collisions::line_to_square_intersect;
 use crate::utils::render_utils::render_progress_bar;
@@ -16,6 +17,8 @@ pub struct BattlePlayerContext{
 	pub ability_secondary: Ability,
 	pub snapped_facing_vector: Direction,
 	pub state: PlayerState,
+	/// The input device that controls this player
+	pub device: DeviceId,
 }
 
 impl BattlePlayerContext{
@@ -58,7 +61,7 @@ impl BattlePlayerContext{
 		}
 	}
 
-	pub(crate) fn get_collisions(&self, top_wall: Option<&Wall>, right_wall: Option<&Wall>, bottom_wall: Option<&Wall>, left_wall: Option<&Wall>) -> (bool, bool, bool, bool){
+	pub(crate) fn get_collisions(&self, top_wall: Option<&WallSegment>, right_wall: Option<&WallSegment>, bottom_wall: Option<&WallSegment>, left_wall: Option<&WallSegment>) -> (bool, bool, bool, bool){
 		let mut collisions = (false, false, false, false);
 		let player_square = ||-> ((i32, i32),u32){
 			(self.game_coord.into(), BattlePlayerContext::width())
