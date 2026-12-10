@@ -27,13 +27,14 @@ impl CameraState{
 
 	/// Shared couch co-op camera: centre on everyone and zoom out only as far as
 	/// needed to fit every player and their full sight cone.
+	/// Dead players are ignored, so they don't stretch the view while waiting to respawn.
 	pub fn follow_players(&mut self, players: &[BattlePlayerContext]){
-		if players.is_empty(){
+		if !players.iter().any(|player| player.is_alive()){
 			return;
 		}
 		let margin = GridCoord::grid_size();
 		let (mut min_x, mut min_y, mut max_x, mut max_y) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-		for player in players{
+		for player in players.iter().filter(|player| player.is_alive()){
 			let points = std::iter::once(player.game_coord).chain(player.vision_cone_extent());
 			for point in points{
 				min_x = min_x.min(point.x - margin);

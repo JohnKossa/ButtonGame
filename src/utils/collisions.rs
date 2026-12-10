@@ -28,9 +28,18 @@ pub fn line_to_line_intersect(first: LineSegment, second: LineSegment) -> bool {
 	let q_minus_p = (q.0 - p.0, q.1 - p.1);
 	let q_minus_p_cross_r = q_minus_p.0 * r.1 - q_minus_p.1 * r.0;
 
+	//a zero-length segment is a point: it only touches the other segment if it lies on it
+	if r == (0.0, 0.0) {
+		return point_on_segment(first.0, second);
+	}
+	if s == (0.0, 0.0) {
+		return point_on_segment(second.0, first);
+	}
+
 	if r_cross_s == 0.0 {
 		if q_minus_p_cross_r == 0.0 {
-			true //collinear
+			//collinear: only intersecting if the segments actually overlap
+			bounding_boxes_overlap(first, second)
 		} else {
 			false //parallel
 		}
@@ -46,6 +55,19 @@ pub fn line_to_line_intersect(first: LineSegment, second: LineSegment) -> bool {
 			false //disjoint
 		}
 	}
+}
+
+fn bounding_boxes_overlap(first: LineSegment, second: LineSegment) -> bool {
+	let (a, b) = first;
+	let (c, d) = second;
+	a.0.min(b.0) <= c.0.max(d.0) && c.0.min(d.0) <= a.0.max(b.0)
+		&& a.1.min(b.1) <= c.1.max(d.1) && c.1.min(d.1) <= a.1.max(b.1)
+}
+
+fn point_on_segment(point: Point, segment: LineSegment) -> bool {
+	let (a, b) = segment;
+	let cross = (b.0 - a.0) as i64 * (point.1 - a.1) as i64 - (b.1 - a.1) as i64 * (point.0 - a.0) as i64;
+	cross == 0 && bounding_boxes_overlap((point, point), segment)
 }
 
 pub fn line_to_square_intersect(line: LineSegment, square: Square) -> bool {
@@ -120,3 +142,37 @@ pub fn line_to_square_intersect(line: LineSegment, square: Square) -> bool {
 	false
 }
 
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn crossing_segments_intersect(){
+		assert!(line_to_line_intersect(((0, 0), (10, 10)), ((0, 10), (10, 0))));
+	}
+
+	#[test]
+	fn touching_an_endpoint_counts(){
+		assert!(line_to_line_intersect(((0, 0), (10, 10)), ((10, 10), (20, 0))));
+	}
+
+	#[test]
+	fn separate_segments_do_not_intersect(){
+		assert!(!line_to_line_intersect(((0, 0), (10, 0)), ((0, 5), (10, 5))));
+		assert!(!line_to_line_intersect(((0, 0), (10, 10)), ((20, 0), (30, -10))));
+	}
+
+	#[test]
+	fn collinear_segments_only_intersect_when_they_overlap(){
+		assert!(line_to_line_intersect(((0, 0), (10, 0)), ((5, 0), (20, 0))));
+		assert!(!line_to_line_intersect(((0, 0), (10, 0)), ((20, 0), (30, 0))), "same line, no overlap");
+	}
+
+	#[test]
+	fn a_point_only_intersects_a_segment_it_lies_on(){
+		assert!(!line_to_line_intersect(((3, 3), (3, 3)), ((100, 0), (100, 50))), "a point far from the wall");
+		assert!(line_to_line_intersect(((100, 20), (100, 20)), ((100, 0), (100, 50))));
+		assert!(!line_to_line_intersect(((0, 0), (10, 0)), ((5, 5), (5, 5))));
+	}
+}

@@ -206,9 +206,11 @@ Numbers the design or code already commits to. Everything marked *TBD* needs a v
 | Build / Repair / Heal bar lengths | *TBD* |
 | Ranged range | *TBD* (longer than 10 tiles?) |
 | Zombie spawn ring radius | furthest wall + 8 tiles |
-| Player / zombie / wall health and damage | Code defaults for now (100 health, zombie attack 12) |
+| Player / zombie / wall health and damage | 100 health each, zombie attack 12 (code defaults) |
 | Zombie speed, detection radius | *TBD* |
-| Zombies on field (start → max) and ramp rate | *TBD* |
+| Zombies on field (start → max) and ramp rate | 4 → 30 over the 10 min difficulty ramp (placeholder) |
+| Zombie spawn clusters | 2–4 zombies, at most one cluster every 4 s (placeholder) |
+| Zombie attack | 12 damage once per second, reach 1 tile (placeholder) |
 
 ## Open questions
 

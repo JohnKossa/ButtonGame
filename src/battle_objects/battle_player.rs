@@ -4,6 +4,7 @@ use sdl2::pixels::Color;
 use crate::battle_objects::buildables::WallSegment;
 use crate::battle_objects::coordinates::{Direction, GameCoord, GridCoord};
 use crate::input::DeviceId;
+use crate::tuning;
 use crate::screens::battle::{ActionButton, BattleContext, BattleRenderable};
 use crate::utils::collisions::line_to_square_intersect;
 use crate::utils::render_utils::render_progress_bar;
@@ -19,6 +20,8 @@ pub struct BattlePlayerContext{
 	pub state: PlayerState,
 	/// The input device that controls this player
 	pub device: DeviceId,
+	/// (current, max)
+	pub health: (u32, u32),
 	/// 0..MAX_PLAYERS. Decides spawn point and colour.
 	pub slot: usize,
 }
@@ -36,8 +39,42 @@ impl BattlePlayerContext{
 			snapped_facing_vector: Direction::East,
 			state: PlayerState::Standing,
 			device,
+			health: (tuning::PLAYER_MAX_HEALTH, tuning::PLAYER_MAX_HEALTH),
 			slot,
 		}
+	}
+
+	pub fn is_alive(&self) -> bool{
+		!matches!(self.state, PlayerState::Dead(_))
+	}
+
+	pub fn has_armor(&self) -> bool{
+		matches!(self.ability_primary, Ability::Armor) || matches!(self.ability_secondary, Ability::Armor)
+	}
+
+	/// Armor halves damage. At 0 health the player dies and waits to respawn.
+	pub fn take_damage(&mut self, amount: u32){
+		if !self.is_alive(){
+			return;
+		}
+		let amount = if self.has_armor(){
+			(amount as f32 * tuning::ARMOR_DAMAGE_FACTOR) as u32
+		}else{
+			amount
+		};
+		self.health.0 = self.health.0.saturating_sub(amount);
+		if self.health.0 == 0{
+			self.state = PlayerState::Dead(tuning::seconds(tuning::RESPAWN_SECONDS));
+		}
+	}
+
+	/// Back at the spawn tile with full health, keeping abilities
+	pub fn respawn(&mut self){
+		self.game_coord = BattlePlayerContext::spawn_point(self.slot);
+		self.health.0 = self.health.1;
+		self.state = PlayerState::Standing;
+		self.facing_vector = 0.0;
+		self.snapped_facing_vector = Direction::East;
 	}
 
 	/// The tile next to the button where this slot's player spawns
@@ -151,6 +188,10 @@ impl BattlePlayerContext{
 
 impl BattleRenderable for BattlePlayerContext{
 	fn render(&self, canvas: &mut WindowCanvas, _background_texture: &Texture, ctx: &BattleContext){
+		if !self.is_alive(){
+			//dead players are off the field until they respawn
+			return;
+		}
 		let player = self;
 		let camera = &ctx.camera_state;
 		let canvas_size = canvas.output_size().unwrap();
@@ -202,6 +243,7 @@ impl BattleRenderable for BattlePlayerContext{
 			PlayerState::Healing(cur, max) => {
 				render_progress(cur, max);
 			}
+			PlayerState::Dead(_) => {}
 		}
 		canvas.set_draw_color(Color::MAGENTA);
 		canvas.draw_line(player_facing_indicator_points.0, player_facing_indicator_points.1).unwrap();
@@ -220,7 +262,9 @@ pub enum PlayerState{
 	BuildChoosing,
 	BuildPlacing(u32, u32),
 	Repairing(u32, u32),
-	Healing(u32, u32)
+	Healing(u32, u32),
+	/// Ticks until respawn
+	Dead(u32),
 }
 
 #[derive(Clone, Copy)]

@@ -52,6 +52,8 @@ pub struct BattleContext{
 	/// How long the previous round lasted, shown during setup after a loss
 	pub last_survival_ticks: Option<u32>,
 	pub rng: Rng,
+	/// Ticks until the next zombie cluster may spawn
+	pub spawn_cooldown: u32,
 	pub camera_state: CameraState,
 	pub button: Button,
 	pub other_players: Vec<OtherPlayer>,
@@ -73,6 +75,7 @@ impl BattleContext{
 			survival_ticks: 0,
 			last_survival_ticks: None,
 			rng: Rng::from_time(),
+			spawn_cooldown: 0,
 			players: vec![BattlePlayerContext::new(player_device, 0)],
 			join_holds,
 			button: Button::new(),
@@ -80,14 +83,8 @@ impl BattleContext{
 			walls: Vec::new(),
 			other_players: Vec::new(),
 			friendly_projectiles: Vec::new(),
-			enemies: vec![
-				Enemy{ pos: GridCoord {x:10, y:10}.center(), snapped_facing_vector: Direction::North, behavior: EnemyBehavior::Idle, health: (100, 100)},
-				Enemy{ pos: GridCoord {x:10, y:-10}.center(), snapped_facing_vector: Direction::North, behavior: EnemyBehavior::Idle, health: (100, 100)},
-				Enemy{ pos: GridCoord {x:-10, y:10}.center(), snapped_facing_vector: Direction::North, behavior: EnemyBehavior::Idle, health: (100, 100)},
-				Enemy{ pos: GridCoord {x:-10, y:-10}.center(), snapped_facing_vector: Direction::North, behavior: EnemyBehavior::Idle, health: (100, 100)},
-				Enemy{ pos: GridCoord {x:12, y:12}.center(), snapped_facing_vector: Direction::North, behavior: EnemyBehavior::Idle, health: (100, 100)},
-				Enemy{ pos: GridCoord {x:9, y:11}.center(), snapped_facing_vector: Direction::North, behavior: EnemyBehavior::Idle, health: (100, 100)}
-			],
+			//zombies only appear once the round starts
+			enemies: Vec::new(),
 			ability_plots: vec![
 				AbilityPlot{pos:GridCoord{x:-1, y:-2}, ability:MeleeAttack},
 				AbilityPlot{pos:GridCoord{x:1,  y:-2}, ability:Armor},
@@ -152,17 +149,102 @@ impl BattleContext{
 		self.button.reset();
 		//anyone holding Start right now must release it before it counts as a join/leave
 		self.join_holds.clear();
+		self.spawn_cooldown = 0;
 		for player in &mut self.players{
-			player.game_coord = BattlePlayerContext::spawn_point(player.slot);
-			player.state = PlayerState::Standing;
-			player.facing_vector = 0.0;
-			player.snapped_facing_vector = Direction::East;
+			//also brings dead players back
+			player.respawn();
 		}
+	}
+
+	/// Zombies spawn on a ring around the button, this many tiles out:
+	/// the furthest wall's distance plus padding, so they appear outside the base
+	pub fn spawn_ring_radius_tiles(&self) -> f32{
+		let button = self.button.pos.center();
+		let furthest_wall = self.walls.iter()
+			.flat_map(|wall| [wall.endpoints.0, wall.endpoints.1])
+			.map(|point| point.pythagorean_distance_to(&button))
+			.fold(0.0, f32::max);
+		furthest_wall / GridCoord::grid_size() as f32 + tuning::SPAWN_RING_PADDING_TILES
+	}
+
+	/// While the field is below its target, spawn a cluster at a random point on the ring
+	pub fn spawn_zombies(&mut self, difficulty: f32){
+		if self.spawn_cooldown > 0{
+			self.spawn_cooldown -= 1;
+			return;
+		}
+		let target = tuning::zombies_on_field(difficulty);
+		if self.enemies.len() >= target{
+			return;
+		}
+		let (min, max) = tuning::SPAWN_CLUSTER_SIZE;
+		let cluster_size = self.rng.range(min, max).min((target - self.enemies.len()) as u32);
+		let radius = self.spawn_ring_radius_tiles();
+		let angle = (self.rng.range(0, 3599) as f32 / 10.0).to_radians();
+		let centre = (
+			self.button.pos.x as f32 + radius * angle.cos(),
+			self.button.pos.y as f32 + radius * angle.sin(),
+		);
+		for _ in 0..cluster_size{
+			//scatter the cluster over the 3x3 tiles around the chosen point
+			let tile = GridCoord{
+				x: centre.0.round() as i32 + self.rng.range(0, 2) as i32 - 1,
+				y: centre.1.round() as i32 + self.rng.range(0, 2) as i32 - 1,
+			};
+			self.enemies.push(Enemy::new(tile.center()));
+		}
+		self.spawn_cooldown = tuning::seconds(tuning::SPAWN_INTERVAL_SECONDS);
+	}
+
+	/// Zombies hit the nearest living player in reach. A zombie that has reached a wall it
+	/// was sent to attack hits that wall instead. Broken walls are removed.
+	pub fn zombie_attacks(&mut self){
+		let reach = tuning::ZOMBIE_REACH_TILES * GridCoord::grid_size() as f32;
+		let cooldown = tuning::seconds(tuning::ZOMBIE_ATTACK_SECONDS);
+		let damage = Enemy::attack_power();
+		let BattleContext{enemies, players, walls, ..} = self;
+		for enemy in enemies.iter_mut(){
+			//count down first, so a zombie attacks exactly once every `cooldown` ticks
+			enemy.attack_cooldown = enemy.attack_cooldown.saturating_sub(1);
+			if enemy.attack_cooldown > 0{
+				continue;
+			}
+			let target_player = players.iter_mut()
+				.filter(|player| player.is_alive())
+				.map(|player| (player.game_coord.pythagorean_distance_to(&enemy.pos), player))
+				.filter(|(distance, _)| *distance <= reach)
+				.filter(|(_, player)| !wall_between(enemy.pos, player.game_coord, walls))
+				.min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
+				.map(|(_, player)| player);
+			if let Some(player) = target_player{
+				player.take_damage(damage);
+				enemy.attack_cooldown = cooldown;
+				continue;
+			}
+			let chewing = matches!(&enemy.behavior, EnemyBehavior::AttackWalls(_, _, path) if path.is_empty());
+			if !chewing{
+				continue;
+			}
+			let target_wall = walls.iter_mut()
+				.filter(|wall| wall.variant.blocks_zombies())
+				.map(|wall| {
+					let midpoint = GameCoord{x: (wall.endpoints.0.x + wall.endpoints.1.x)/2, y: (wall.endpoints.0.y + wall.endpoints.1.y)/2};
+					(midpoint.pythagorean_distance_to(&enemy.pos), wall)
+				})
+				.filter(|(distance, _)| *distance <= reach)
+				.min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
+				.map(|(_, wall)| wall);
+			if let Some(wall) = target_wall{
+				wall.health.0 = wall.health.0.saturating_sub(damage as usize);
+				enemy.attack_cooldown = cooldown;
+			}
+		}
+		walls.retain(|wall| wall.health.0 > 0);
 	}
 
 	/// Shared fog of war: every square any player can see
 	pub fn get_visible_squares(&self) -> HashSet<GridCoord>{
-		self.players.iter().flat_map(|player| self.visible_squares_for(player)).collect()
+		self.players.iter().filter(|player| player.is_alive()).flat_map(|player| self.visible_squares_for(player)).collect()
 	}
 
 	fn visible_squares_for(&self, player: &BattlePlayerContext) -> HashSet<GridCoord>{
@@ -338,7 +420,10 @@ impl BattleContext{
 						return;
 					}
 				}
-				let player_squares: Vec<GridCoord> = battle_context.players.iter().map(|p| p.game_coord.to_grid_coord()).collect();
+				if !battle_context.in_setup(){
+					battle_context.spawn_zombies(difficulty);
+				}
+				let player_squares: Vec<GridCoord> = battle_context.players.iter().filter(|p| p.is_alive()).map(|p| p.game_coord.to_grid_coord()).collect();
 				//TODO handle enemy moves
 				let all_enemies = battle_context.enemies.clone();
 				for enemy in &mut battle_context.enemies{
@@ -442,7 +527,7 @@ impl BattleContext{
 							}
 							if let Some(next_square) = path.first(){
 								if enemy.pos.to_grid_coord() == *next_square {
-									enemy.behavior = EnemyBehavior::WalkToButton(curr + 1, *max, path[1..].to_vec());
+									enemy.behavior = EnemyBehavior::TargetPlayer(curr + 1, *max, path[1..].to_vec());
 								}else{
 									//move towards the next square
 									let target = next_square.center();
@@ -450,7 +535,7 @@ impl BattleContext{
 									let angle = (target.y as f32 - enemy_pos.y as f32).atan2(target.x as f32 - enemy_pos.x as f32);
 									enemy.pos.x += (angle.cos() * Enemy::speed()) as i32;
 									enemy.pos.y += (angle.sin() * Enemy::speed()) as i32;
-									enemy.behavior = EnemyBehavior::WalkToButton(curr + 1, *max, path.to_vec());
+									enemy.behavior = EnemyBehavior::TargetPlayer(curr + 1, *max, path.to_vec());
 								}
 							}else{
 								//println!("Path exhausted");
@@ -480,10 +565,10 @@ impl BattleContext{
 									enemy.behavior = EnemyBehavior::AttackWalls(curr + 1, *max, path.to_vec());
 								}
 							}else{
-								//path exhausted
-								//enemy.behavior = EnemyBehavior::Idle;
-								//println!("Target walls path reached. {} of {}", curr, max);
-								enemy.behavior = EnemyBehavior::WalkToButton(curr+1, *max, path.to_vec());
+								//reached the wall: stay and chew on it (zombie_attacks does the damage).
+								//When the time limit runs out it goes Idle and re-paths, which finds
+								//the way to the button once the wall is gone.
+								enemy.behavior = EnemyBehavior::AttackWalls(curr+1, *max, Vec::new());
 							}
 						}
 						EnemyBehavior::WalkToButton(_, _, _) => {
@@ -497,7 +582,7 @@ impl BattleContext{
 						}
 					}
 				}
-				//TODO broadcast moves
+				battle_context.zombie_attacks();
 			},
 			BattleState::Finished => (),
 		};
@@ -578,6 +663,20 @@ pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ct
 	render_button_status(canvas, ctx, canvas_size);
 	canvas.present();
 }
+/// True if a wall that blocks zombies lies on the straight line between two points.
+/// Each wall is stretched by one unit at both ends, so a line passing exactly through the
+/// corner where two walls meet counts as blocked (no reaching through the seam).
+fn wall_between(a: GameCoord, b: GameCoord, walls: &[WallSegment]) -> bool{
+	walls.iter()
+		.filter(|wall| wall.variant.blocks_zombies())
+		.any(|wall| {
+			let (start, end) = wall.endpoints;
+			let (dx, dy) = ((end.x - start.x).signum(), (end.y - start.y).signum());
+			let stretched = ((start.x - dx, start.y - dy), (end.x + dx, end.y + dy));
+			line_to_line_intersect((a.into(), b.into()), stretched)
+		})
+}
+
 /// Text along the bottom of the screen that every player can see: setup instructions and
 /// the last survival time, or the round timer and the button countdown.
 fn render_button_status(canvas: &mut WindowCanvas, ctx: &BattleContext, canvas_size: (u32, u32)){
@@ -844,6 +943,14 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 				return PlayerEvent::PressedButton;
 			}else{
 				battle_player.state = PlayerState::ButtonPressing(curr + 1, *max);
+			}
+		},
+		(PlayerState::Dead(ticks_left), _, _, _) =>{
+			//input is ignored while dead
+			if *ticks_left == 0{
+				battle_player.respawn();
+			}else{
+				battle_player.state = PlayerState::Dead(ticks_left - 1);
 			}
 		},
 		(PlayerState::RangeAttacking(_,_), _, _, _) | (PlayerState::BuildChoosing, _, _, _) =>{
@@ -1131,5 +1238,247 @@ mod round_tests {
 		tick(&mut game, &input, &mut sound, press_ticks() + 1);
 		assert!(matches!(battle(&mut game).button.state, ButtonState::Inactive{..}));
 		assert!(battle(&mut game).last_survival_ticks.is_none());
+	}
+}
+
+#[cfg(test)]
+mod zombie_tests {
+	use super::*;
+	use crate::battle_objects::buildables::WallVariant;
+	use crate::game_context::Player;
+
+	/// A round in progress with one keyboard player at their spawn tile and no zombies
+	fn round_in_progress() -> BattleContext{
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.state = BattleState::Live;
+		battle.rng = Rng::new(7);
+		battle.button.state = ButtonState::Inactive{ticks_left: 100_000};
+		battle
+	}
+
+	fn distance_from_button_tiles(battle: &BattleContext, enemy: &Enemy) -> f32{
+		enemy.pos.pythagorean_distance_to(&battle.button.pos.center()) / GridCoord::grid_size() as f32
+	}
+
+	#[test]
+	fn no_zombies_spawn_during_setup(){
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.state = BattleState::Live;
+		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}) };
+		let input = InputManager::new();
+		let mut sound = SoundManager::new();
+		for _ in 0..TICK_RATE * 20{
+			BattleContext::handle_tick(&mut game, &input, &mut sound);
+		}
+		let GameContext::Battle(battle) = &game.phase else { panic!() };
+		assert!(battle.enemies.is_empty());
+	}
+
+	#[test]
+	fn clusters_spawn_on_the_ring_8_tiles_out_with_no_walls(){
+		let mut battle = round_in_progress();
+		battle.spawn_zombies(0.0);
+		let (min, max) = tuning::SPAWN_CLUSTER_SIZE;
+		assert!(battle.enemies.len() as u32 >= min && battle.enemies.len() as u32 <= max);
+		for enemy in &battle.enemies{
+			let d = distance_from_button_tiles(&battle, enemy);
+			assert!(d > 6.0 && d < 10.0, "spawned {} tiles out", d);
+		}
+	}
+
+	#[test]
+	fn ring_moves_out_past_the_furthest_wall(){
+		let mut battle = round_in_progress();
+		let far_tile = GridCoord{x: 6, y: 0};
+		battle.walls.push(WallSegment::new((far_tile.top_right(), far_tile.bottom_right())));
+		let radius = battle.spawn_ring_radius_tiles();
+		assert!(radius > 14.0 && radius < 15.0, "radius was {}", radius);
+		battle.spawn_zombies(0.0);
+		for enemy in &battle.enemies{
+			let d = distance_from_button_tiles(&battle, enemy);
+			assert!(d > radius - 2.0 && d < radius + 2.0, "spawned {} tiles out, ring {}", d, radius);
+		}
+	}
+
+	#[test]
+	fn field_fills_to_its_target_and_no_further(){
+		let mut battle = round_in_progress();
+		for _ in 0..TICK_RATE * 60{
+			battle.spawn_zombies(0.0);
+		}
+		assert_eq!(battle.enemies.len(), tuning::zombies_on_field(0.0));
+		for _ in 0..TICK_RATE * 120{
+			battle.spawn_zombies(1.0);
+		}
+		assert_eq!(battle.enemies.len(), tuning::zombies_on_field(1.0));
+	}
+
+	#[test]
+	fn touching_zombie_hits_once_per_second_and_armor_halves_it(){
+		let mut battle = round_in_progress();
+		battle.enemies.push(Enemy::new(battle.players[0].game_coord));
+		battle.zombie_attacks();
+		assert_eq!(battle.players[0].health.0, 100 - Enemy::attack_power());
+		for _ in 0..tuning::seconds(tuning::ZOMBIE_ATTACK_SECONDS) - 1{
+			battle.zombie_attacks();
+		}
+		assert_eq!(battle.players[0].health.0, 100 - Enemy::attack_power(), "still cooling down");
+		battle.zombie_attacks();
+		assert_eq!(battle.players[0].health.0, 100 - 2 * Enemy::attack_power());
+
+		let mut armored = round_in_progress();
+		armored.players[0].ability_secondary = Armor;
+		armored.enemies.push(Enemy::new(armored.players[0].game_coord));
+		armored.zombie_attacks();
+		assert_eq!(armored.players[0].health.0, 100 - Enemy::attack_power() / 2);
+	}
+
+	#[test]
+	fn distant_zombie_does_not_hit(){
+		let mut battle = round_in_progress();
+		let pos = battle.players[0].game_coord;
+		battle.enemies.push(Enemy::new(GameCoord{x: pos.x + 2 * GridCoord::grid_size(), y: pos.y}));
+		battle.zombie_attacks();
+		assert_eq!(battle.players[0].health.0, 100);
+	}
+
+	#[test]
+	fn dead_players_respawn_after_30_seconds_with_abilities_and_are_not_hit(){
+		let mut battle = round_in_progress();
+		battle.players[0].ability_primary = Build;
+		battle.players[0].game_coord = GridCoord{x: 5, y: 5}.center();
+		battle.players[0].health.0 = 5;
+		battle.enemies.push(Enemy::new(battle.players[0].game_coord));
+		battle.zombie_attacks();
+		assert!(!battle.players[0].is_alive());
+		assert!(battle.get_visible_squares().is_empty(), "dead players don't see");
+
+		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}) };
+		let input = InputManager::new();
+		let mut sound = SoundManager::new();
+		for _ in 0..tuning::seconds(tuning::RESPAWN_SECONDS){
+			BattleContext::handle_tick(&mut game, &input, &mut sound);
+			let GameContext::Battle(battle) = &game.phase else { panic!() };
+			assert!(!battle.players[0].is_alive(), "respawned early");
+			assert_eq!(battle.players[0].health.0, 0, "dead players can't be hit");
+		}
+		BattleContext::handle_tick(&mut game, &input, &mut sound);
+		let GameContext::Battle(battle) = &game.phase else { panic!() };
+		let player = &battle.players[0];
+		assert!(player.is_alive());
+		assert_eq!(player.health.0, tuning::PLAYER_MAX_HEALTH);
+		assert_eq!(player.game_coord, BattlePlayerContext::spawn_point(0));
+		assert!(matches!(player.ability_primary, Build));
+	}
+
+	#[test]
+	fn zombie_at_a_wall_chews_through_it(){
+		let mut battle = round_in_progress();
+		let tile = GridCoord{x: 4, y: 4};
+		battle.walls.push(WallSegment::new((tile.top_left(), tile.top_right())));
+		let mut zombie = Enemy::new(tile.center());
+		zombie.behavior = EnemyBehavior::AttackWalls(0, 150, Vec::new());
+		battle.enemies.push(zombie);
+
+		let hits_needed = (100 + Enemy::attack_power() - 1) / Enemy::attack_power();
+		let ticks_needed = (hits_needed - 1) * tuning::seconds(tuning::ZOMBIE_ATTACK_SECONDS) + 1;
+		for _ in 0..ticks_needed - 1{
+			battle.zombie_attacks();
+		}
+		assert_eq!(battle.walls.len(), 1, "wall should survive until the last hit");
+		battle.zombie_attacks();
+		assert!(battle.walls.is_empty());
+	}
+
+	#[test]
+	fn passing_zombie_does_not_damage_walls(){
+		let mut battle = round_in_progress();
+		let tile = GridCoord{x: 4, y: 4};
+		battle.walls.push(WallSegment::new((tile.top_left(), tile.top_right())));
+		battle.walls[0].variant = WallVariant::Window;
+		battle.enemies.push(Enemy::new(tile.center()));
+		for _ in 0..TICK_RATE * 5{
+			battle.zombie_attacks();
+		}
+		assert_eq!(battle.walls[0].health.0, 100);
+	}
+
+	#[test]
+	fn camera_ignores_dead_players(){
+		let mut battle = round_in_progress();
+		let mut far = BattlePlayerContext::new(DeviceId::Gamepad(1), 1);
+		far.game_coord = GameCoord{x: 3000, y: 0};
+		far.state = PlayerState::Dead(100);
+		battle.players.push(far);
+		for _ in 0..200{
+			battle.camera_state.follow_players(&battle.players);
+		}
+		assert!(battle.camera_state.pos.x.abs() < 300, "camera drifted to {}", battle.camera_state.pos.x);
+	}
+
+	#[test]
+	fn zombie_near_a_player_keeps_chasing_and_closes_in(){
+		let mut battle = round_in_progress();
+		let player_pos = GridCoord{x: 10, y: 0}.center();
+		battle.players[0].game_coord = player_pos;
+		battle.enemies.push(Enemy::new(GridCoord{x: 14, y: 0}.center()));
+		let start_distance = battle.enemies[0].pos.pythagorean_distance_to(&player_pos);
+		let mut game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}) };
+		let input = InputManager::new();
+		let mut sound = SoundManager::new();
+		for _ in 0..20{
+			BattleContext::handle_tick(&mut game, &input, &mut sound);
+		}
+		let GameContext::Battle(battle) = &game.phase else { panic!() };
+		let zombie = &battle.enemies[0];
+		assert!(matches!(zombie.behavior, EnemyBehavior::TargetPlayer(..)), "zombie stopped chasing");
+		assert!(zombie.pos.pythagorean_distance_to(&player_pos) < start_distance - 10.0);
+	}
+
+	/// Wall in the tile the player stands on, on all four sides
+	fn box_in_player(battle: &mut BattleContext, tile: GridCoord){
+		battle.walls.push(WallSegment::new((tile.top_left(), tile.top_right())));
+		battle.walls.push(WallSegment::new((tile.top_right(), tile.bottom_right())));
+		battle.walls.push(WallSegment::new((tile.bottom_left(), tile.bottom_right())));
+		battle.walls.push(WallSegment::new((tile.top_left(), tile.bottom_left())));
+	}
+
+	#[test]
+	fn walled_in_player_cannot_be_hit_through_a_corner(){
+		let mut battle = round_in_progress();
+		let tile = GridCoord{x: 5, y: 5};
+		box_in_player(&mut battle, tile);
+		//player tucked into the top-right corner of their tile, zombie tucked against the same
+		//corner from the diagonal tile outside: centres ~8.5 units apart, well within reach
+		let corner = tile.top_right();
+		battle.players[0].game_coord = GameCoord{x: corner.x - 3, y: corner.y + 3};
+		battle.enemies.push(Enemy::new(GameCoord{x: corner.x + 3, y: corner.y - 3}));
+		for _ in 0..TICK_RATE * 5{
+			battle.zombie_attacks();
+		}
+		assert_eq!(battle.players[0].health.0, 100);
+	}
+
+	#[test]
+	fn walled_in_player_cannot_be_hit_through_a_wall(){
+		let mut battle = round_in_progress();
+		let tile = GridCoord{x: 5, y: 5};
+		box_in_player(&mut battle, tile);
+		let edge_x = tile.top_right().x;
+		battle.players[0].game_coord = GameCoord{x: edge_x - 3, y: tile.center().y};
+		battle.enemies.push(Enemy::new(GameCoord{x: edge_x + 3, y: tile.center().y}));
+		for _ in 0..TICK_RATE * 5{
+			battle.zombie_attacks();
+		}
+		assert_eq!(battle.players[0].health.0, 100);
+	}
+
+	#[test]
+	fn a_wall_elsewhere_does_not_stop_an_attack(){
+		let mut battle = round_in_progress();
+		box_in_player(&mut battle, GridCoord{x: 20, y: 20});
+		battle.enemies.push(Enemy::new(battle.players[0].game_coord));
+		battle.zombie_attacks();
+		assert_eq!(battle.players[0].health.0, 100 - Enemy::attack_power());
 	}
 }

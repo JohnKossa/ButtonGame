@@ -11,10 +11,16 @@ pub struct Enemy{
 	pub pos: GameCoord,
 	pub snapped_facing_vector: Direction,
 	pub health: (u32, u32),
-	pub behavior: EnemyBehavior
+	pub behavior: EnemyBehavior,
+	/// Ticks until this zombie can attack again
+	pub attack_cooldown: u32,
 }
 
 impl Enemy {
+	pub fn new(pos: GameCoord) -> Enemy{
+		Enemy{ pos, snapped_facing_vector: Direction::North, health: (100, 100), behavior: EnemyBehavior::Idle, attack_cooldown: 0 }
+	}
+
 	pub fn speed() -> f32 {
 		1.5
 	}

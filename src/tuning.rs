@@ -42,3 +42,26 @@ pub fn inactive_range_ticks(difficulty: f32) -> (u32, u32){
 		seconds(lerp(INACTIVE_START_SECONDS.1, INACTIVE_END_SECONDS.1, difficulty)),
 	)
 }
+
+/// Players
+pub const PLAYER_MAX_HEALTH: u32 = 100;
+pub const RESPAWN_SECONDS: f32 = 30.0;
+/// Fraction of damage a player with Armor takes
+pub const ARMOR_DAMAGE_FACTOR: f32 = 0.5;
+
+/// Zombies. Attack damage is Enemy::attack_power().
+pub const ZOMBIE_ATTACK_SECONDS: f32 = 1.0;
+/// How close (centre to centre) a zombie must be to hit a player or wall
+pub const ZOMBIE_REACH_TILES: f32 = 1.0;
+
+/// Zombies spawn on a ring around the button: furthest wall + this many tiles
+pub const SPAWN_RING_PADDING_TILES: f32 = 8.0;
+/// At most one cluster spawns this often while the field is below its target
+pub const SPAWN_INTERVAL_SECONDS: f32 = 4.0;
+pub const SPAWN_CLUSTER_SIZE: (u32, u32) = (2, 4);
+/// Zombies on the field at once, at the start of a round and at full difficulty
+pub const ZOMBIES_ON_FIELD: (f32, f32) = (4.0, 30.0);
+
+pub fn zombies_on_field(difficulty: f32) -> usize{
+	lerp(ZOMBIES_ON_FIELD.0, ZOMBIES_ON_FIELD.1, difficulty).round() as usize
+}
