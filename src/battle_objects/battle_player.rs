@@ -140,11 +140,12 @@ impl BattlePlayerContext{
 		}
 	}
 
-	/// Where this player's sight cone reaches: the tip, and the two far corners.
-	/// Matches the current sight shape in BattleContext::visible_squares_for
-	/// (a cone that widens by one tile per tile of distance).
-	pub fn vision_cone_extent(&self) -> [GameCoord; 3]{
+	/// The outermost points this player can see: the tip and two far corners of their sight cone,
+	/// and the four corners of their near-sight block. Matches BattleContext::visible_squares_for
+	/// (a cone that widens by one tile per tile of distance, plus the block around them).
+	pub fn sight_extent(&self) -> [GameCoord; 7]{
 		let reach = self.get_vision_range() as i32 * GridCoord::grid_size();
+		let near = self.near_sight_radius() as i32 * GridCoord::grid_size();
 		let (fx, fy) = match self.snapped_facing_vector{
 			Direction::North => (0, -1),
 			Direction::South => (0, 1),
@@ -158,6 +159,10 @@ impl BattlePlayerContext{
 			GameCoord{x: pos.x + fx*reach, y: pos.y + fy*reach},
 			GameCoord{x: pos.x + fx*reach + sx*reach, y: pos.y + fy*reach + sy*reach},
 			GameCoord{x: pos.x + fx*reach - sx*reach, y: pos.y + fy*reach - sy*reach},
+			GameCoord{x: pos.x - near, y: pos.y - near},
+			GameCoord{x: pos.x + near, y: pos.y - near},
+			GameCoord{x: pos.x - near, y: pos.y + near},
+			GameCoord{x: pos.x + near, y: pos.y + near},
 		]
 	}
 
@@ -189,6 +194,19 @@ impl BattlePlayerContext{
 			Direction::South => (corners.2, corners.3),
 			Direction::West => (corners.0, corners.2),
 			Direction::East => (corners.1, corners.3),
+		}
+	}
+
+	pub fn has_vision(&self) -> bool{
+		matches!(self.ability_primary, Ability::Vision) || matches!(self.ability_secondary, Ability::Vision)
+	}
+
+	/// How many tiles around them, in every direction, the player always sees (3x3 or 5x5 block)
+	pub fn near_sight_radius(&self) -> u8{
+		if self.has_vision(){
+			tuning::NEAR_SIGHT_RADIUS.1
+		}else{
+			tuning::NEAR_SIGHT_RADIUS.0
 		}
 	}
 

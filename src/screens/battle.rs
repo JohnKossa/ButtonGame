@@ -266,79 +266,56 @@ impl BattleContext{
 		self.players.iter().filter(|player| player.is_alive()).flat_map(|player| self.visible_squares_for(player)).collect()
 	}
 
+	/// What one player can see: near sight (the block of tiles around them) plus ray sight
+	/// (the cone in front of them). Tiles a wall or door cuts off stay hidden; windows don't.
 	fn visible_squares_for(&self, player: &BattlePlayerContext) -> HashSet<GridCoord>{
 		let player_square = player.game_coord.to_grid_coord();
-		let center_square = GridCoord{x:0, y:0};
-		let mut visible_squares = vec![center_square];
-		for y in 1..=player.get_vision_range() as i32{
-			visible_squares.push(center_square.to_north(y));
-			for x in 1..=y{
-				visible_squares.push(center_square.offset((-x, -y)));
-				visible_squares.push(center_square.offset((x, -y)));
-			}
-		}
+		let sight_blocked = |from: GameCoord, square: &GridCoord| line_blocked(from, square.center(), &self.walls, |wall| wall.variant.blocks_sight());
+		let mut visible = HashSet::new();
 
-		//add all the other squares directly adjacent of diagonal to the center square
-		visible_squares.push(center_square.to_west(1));
-		visible_squares.push(center_square.to_east(1));
-		visible_squares.push(center_square.to_south(1));
-		visible_squares.push(center_square.offset((-1, 1)));
-		visible_squares.push(center_square.offset((1, 1)));
-
-		match player.snapped_facing_vector{
-			Direction::North => (),
-			Direction::South => {
-				//flip all the y values
-				visible_squares = visible_squares.iter().map(|coord| GridCoord{x: coord.x, y: -coord.y}).collect();
-			},
-			Direction::West => {
-				//y becomes x, x becomes y
-				visible_squares = visible_squares.iter().map(|coord| GridCoord{x: coord.y, y: coord.x}).collect();
-			},
-			Direction::East => {
-				//y becomes -x, x becomes y
-				visible_squares = visible_squares.iter().map(|coord| GridCoord{x: -coord.y, y: coord.x}).collect();
-			}
-		}
-		//add player grid coordinates to all the visible squares
-		visible_squares =  visible_squares
-				.iter()
-				.map(|coord| GridCoord{x: coord.x + player_square.x, y: coord.y + player_square.y})
-				.collect();
-
-		//get all walls that border the visible squares
-		let all_corners = visible_squares
-				.iter()
-				.flat_map(|coord| vec![
-					coord.top_left(),
-					coord.top_right(),
-					coord.bottom_left(),
-					coord.bottom_right()
-				])
-				.collect::<HashSet<GameCoord>>();
-		let relevant_walls = self.walls.iter().filter(|wall| wall.variant.blocks_sight()).filter(|wall| {
-			let wall_corners = vec![wall.endpoints.0, wall.endpoints.1];
-			wall_corners.iter().any(|corner| all_corners.contains(corner))
-		});
-		let start_point:(i32, i32) = match player.snapped_facing_vector{
-			Direction::North => (player_square.center().x, player_square.center().y - GridCoord::grid_size()*0.4 as i32),
-			Direction::South => (player_square.center().x, player_square.center().y + GridCoord::grid_size()*0.4 as i32),
-			Direction::West => (player_square.center().x - GridCoord::grid_size()*0.4 as i32, player_square.center().y),
-			Direction::East => (player_square.center().x + GridCoord::grid_size()*0.4 as i32, player_square.center().y),
-		};
-		let to_return: HashSet<GridCoord> =  visible_squares
-			.into_iter()
-			.filter(|square|{
-				for wall in relevant_walls.clone() {
-					let wall_endpoints = ((wall.endpoints.0.x, wall.endpoints.0.y),(wall.endpoints.1.x, wall.endpoints.1.y));
-					let square_coords = (square.center().x, square.center().y);
-					if line_to_line_intersect((start_point, square_coords), wall_endpoints){
-						return false;
-					}
+		//near sight: every tile within the radius, checked from the centre of the player's tile
+		let near = player.near_sight_radius() as i32;
+		for dx in -near..=near{
+			for dy in -near..=near{
+				let square = player_square.offset((dx, dy));
+				if !sight_blocked(player_square.center(), &square){
+					visible.insert(square);
 				}
-				return true;
-			}).collect();
-		to_return
+			}
+		}
+
+		//ray sight: a cone widening by a tile on each side per tile of distance, built facing
+		//north then turned to the way the player is facing
+		let mut cone = Vec::new();
+		for y in 1..=player.get_vision_range() as i32{
+			cone.push(GridCoord{x: 0, y: -y});
+			for x in 1..=y{
+				cone.push(GridCoord{x: -x, y: -y});
+				cone.push(GridCoord{x, y: -y});
+			}
+		}
+		let turned = cone.into_iter().map(|offset| match player.snapped_facing_vector{
+			Direction::North => offset,
+			Direction::South => GridCoord{x: offset.x, y: -offset.y},
+			Direction::West => GridCoord{x: offset.y, y: offset.x},
+			Direction::East => GridCoord{x: -offset.y, y: offset.x},
+		});
+		//rays start slightly in front of the centre of the player's tile
+		let forward = (GridCoord::grid_size() as f32 * 0.4) as i32;
+		let centre = player_square.center();
+		let ray_origin = match player.snapped_facing_vector{
+			Direction::North => GameCoord{x: centre.x, y: centre.y - forward},
+			Direction::South => GameCoord{x: centre.x, y: centre.y + forward},
+			Direction::West => GameCoord{x: centre.x - forward, y: centre.y},
+			Direction::East => GameCoord{x: centre.x + forward, y: centre.y},
+		};
+		for offset in turned{
+			let square = player_square.offset((offset.x, offset.y));
+			if !visible.contains(&square) && !sight_blocked(ray_origin, &square){
+				visible.insert(square);
+			}
+		}
+		visible
 	}
 
 	pub fn get_learning_time(&self) -> u32{
@@ -2635,5 +2612,97 @@ mod ranged_tests {
 		assert!(battle(&mut game).get_visible_squares().contains(&GridCoord{x: 14, y: 0}), "the spotter sees it");
 		shoot(&mut game, &mut input, &mut sound);
 		assert_eq!(healths(&mut game), vec![TOUGH], "but the archer's line of fire is blocked");
+	}
+}
+
+#[cfg(test)]
+mod vision_tests {
+	use super::*;
+	use crate::battle_objects::buildables::WallVariant;
+
+	/// One player on tile (10, 0), facing east
+	fn battle_with_player(vision: bool) -> BattleContext{
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.players[0].game_coord = GridCoord{x: 10, y: 0}.center();
+		battle.players[0].snapped_facing_vector = Direction::East;
+		battle.players[0].facing_vector = 0.0;
+		if vision{
+			battle.players[0].ability_secondary = Vision;
+		}
+		battle
+	}
+
+	/// The block of tiles within `radius` of the player's tile
+	fn block(radius: i32) -> Vec<GridCoord>{
+		let mut tiles = Vec::new();
+		for dx in -radius..=radius{
+			for dy in -radius..=radius{
+				tiles.push(GridCoord{x: 10 + dx, y: dy});
+			}
+		}
+		tiles
+	}
+
+	#[test]
+	fn normal_near_sight_is_the_3x3_block(){
+		let battle = battle_with_player(false);
+		let visible = battle.get_visible_squares();
+		for tile in block(1){
+			assert!(visible.contains(&tile), "{:?} should be visible", tile);
+		}
+		//two tiles behind and two to the side are outside the 3x3 and the forward cone
+		for tile in [GridCoord{x: 8, y: 0}, GridCoord{x: 10, y: 2}, GridCoord{x: 10, y: -2}, GridCoord{x: 8, y: 2}]{
+			assert!(!visible.contains(&tile), "{:?} should be hidden", tile);
+		}
+	}
+
+	#[test]
+	fn vision_widens_near_sight_to_the_5x5_block(){
+		let battle = battle_with_player(true);
+		let visible = battle.get_visible_squares();
+		for tile in block(2){
+			assert!(visible.contains(&tile), "{:?} should be visible", tile);
+		}
+		assert!(!visible.contains(&GridCoord{x: 7, y: 0}), "three tiles behind is still out of sight");
+	}
+
+	#[test]
+	fn vision_still_extends_the_cone_to_10_tiles(){
+		let normal = battle_with_player(false).get_visible_squares();
+		let vision = battle_with_player(true).get_visible_squares();
+		assert!(normal.contains(&GridCoord{x: 15, y: 0}) && !normal.contains(&GridCoord{x: 16, y: 0}));
+		assert!(vision.contains(&GridCoord{x: 20, y: 0}) && !vision.contains(&GridCoord{x: 21, y: 0}));
+	}
+
+	#[test]
+	fn walls_cut_off_near_sight_but_windows_do_not(){
+		for (variant, hidden) in [(WallVariant::Wall, true), (WallVariant::Door, true), (WallVariant::Window, false)]{
+			let mut battle = battle_with_player(true);
+			//wall on the player's back (west) edge
+			let tile = GridCoord{x: 10, y: 0};
+			let mut wall = WallSegment::new((tile.top_left(), tile.bottom_left()));
+			wall.variant = variant;
+			battle.walls.push(wall);
+			let visible = battle.get_visible_squares();
+			for behind in [GridCoord{x: 9, y: 0}, GridCoord{x: 8, y: 0}]{
+				assert_eq!(!visible.contains(&behind), hidden, "{:?} behind a {:?}", behind, variant);
+			}
+			assert!(visible.contains(&GridCoord{x: 10, y: 2}), "tiles not behind the wall are unaffected");
+		}
+	}
+
+	#[test]
+	fn the_camera_keeps_the_whole_near_sight_block_on_screen(){
+		let mut battle = battle_with_player(true);
+		//far enough west that the camera has to zoom out, facing east: the block behind them is
+		//the furthest thing from the button
+		battle.players[0].game_coord = GridCoord{x: -40, y: 0}.center();
+		let centre = battle.button.pos.center();
+		for _ in 0..300{
+			battle.camera_state.follow_players(&battle.players, centre);
+		}
+		let back_edge = GridCoord{x: -42, y: 0}.top_left().x;
+		let pixels_from_centre = ((centre.x - back_edge) as f32 * battle.camera_state.scale) as u32;
+		assert!(pixels_from_centre <= battle.camera_state.viewport.0 / 2, "the back of the 5x5 block is off screen");
 	}
 }

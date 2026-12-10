@@ -99,3 +99,7 @@ pub const ARROW_SPEED: f32 = 12.0;
 
 /// Speed while aiming a ranged shot, as a fraction of running speed
 pub const AIMING_SPEED_FACTOR: f32 = 0.5;
+
+/// Near sight: tiles in every direction around the player that they always see (unless a wall
+/// is in the way). 1 = the 3x3 block, 2 = the 5x5 block. Normal, and with Vision.
+pub const NEAR_SIGHT_RADIUS: (u8, u8) = (1, 2);

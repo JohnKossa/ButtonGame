@@ -50,7 +50,7 @@ impl CameraState{
 		//furthest anything needs to be shown from the centre, horizontally and vertically
 		let (mut reach_x, mut reach_y) = (margin, margin);
 		for player in players.iter().filter(|player| player.is_alive()){
-			let points = std::iter::once(player.game_coord).chain(player.vision_cone_extent());
+			let points = std::iter::once(player.game_coord).chain(player.sight_extent());
 			for point in points{
 				reach_x = reach_x.max((point.x - centre.x).abs() + margin);
 				reach_y = reach_y.max((point.y - centre.y).abs() + margin);
