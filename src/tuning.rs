@@ -87,3 +87,15 @@ pub const REPAIR_AMOUNT: usize = 50;
 pub const ZOMBIE_DETECTION_TILES: f32 = 7.0;
 pub const ZOMBIE_WALL_CANDIDATES: usize = 4;
 pub const ZOMBIE_REPLAN_SECONDS: f32 = 0.5;
+
+/// Ranged: how far a shot reaches (tiles), the width of the aiming cone, damage per hit,
+/// recovery after a shot, and how fast the (purely visual) arrow flies in world units per tick
+pub const RANGED_RANGE_TILES: f32 = 14.0;
+pub const RANGED_CONE_DEGREES: f32 = 30.0;
+/// Matches a zombie's health: aiming is slow and a shot only hits one target, so a hit kills
+pub const RANGED_DAMAGE: u32 = 100;
+pub const RANGED_RECOVERY_SECONDS: f32 = 0.6;
+pub const ARROW_SPEED: f32 = 12.0;
+
+/// Speed while aiming a ranged shot, as a fraction of running speed
+pub const AIMING_SPEED_FACTOR: f32 = 0.5;

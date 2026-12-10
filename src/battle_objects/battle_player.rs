@@ -24,6 +24,9 @@ pub struct BattlePlayerContext{
 	pub health: (u32, u32),
 	/// 0..MAX_PLAYERS. Decides spawn point and colour.
 	pub slot: usize,
+	/// Movement left over from earlier ticks that didn't add up to a whole unit yet, so slow
+	/// and diagonal movement isn't lost to rounding
+	pub move_remainder: (f32, f32),
 }
 
 pub const MAX_PLAYERS: usize = 4;
@@ -41,7 +44,19 @@ impl BattlePlayerContext{
 			device,
 			health: (tuning::PLAYER_MAX_HEALTH, tuning::PLAYER_MAX_HEALTH),
 			slot,
+			move_remainder: (0.0, 0.0),
 		}
+	}
+
+	/// Move `speed` world units in the direction of `angle` (facing-angle convention: y up).
+	/// Fractions of a unit carry over to the next move instead of being rounded away.
+	pub fn step(&mut self, angle: f32, speed: f32){
+		let x = self.move_remainder.0 + angle.cos() * speed;
+		let y = self.move_remainder.1 - angle.sin() * speed;
+		let (whole_x, whole_y) = (x.trunc(), y.trunc());
+		self.game_coord.x += whole_x as i32;
+		self.game_coord.y += whole_y as i32;
+		self.move_remainder = (x - whole_x, y - whole_y);
 	}
 
 	pub fn is_alive(&self) -> bool{
@@ -70,6 +85,7 @@ impl BattlePlayerContext{
 
 	/// Back at the spawn tile with full health, keeping abilities
 	pub fn respawn(&mut self){
+		self.move_remainder = (0.0, 0.0);
 		self.game_coord = BattlePlayerContext::spawn_point(self.slot);
 		self.health.0 = self.health.1;
 		self.state = PlayerState::Standing;

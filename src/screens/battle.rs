@@ -156,6 +156,22 @@ impl BattleContext{
 		}
 	}
 
+	/// A player released a ranged shot: damage lands on their target immediately, and an arrow
+	/// flies out to show it (to full range if there was nothing to hit)
+	pub fn fire_arrow(&mut self, player_index: usize, visible_squares: &HashSet<GridCoord>){
+		let player = &self.players[player_index];
+		let end = match ranged_target(player, &self.enemies, &self.walls, visible_squares){
+			Some(target) => {
+				let enemy = &mut self.enemies[target];
+				enemy.health.0 = enemy.health.0.saturating_sub(tuning::RANGED_DAMAGE);
+				enemy.pos
+			},
+			None => ranged_miss_point(player),
+		};
+		self.friendly_projectiles.push(FriendlyProjectile::new(player.game_coord, end, player.color()));
+		self.enemies.retain(|enemy| enemy.health.0 > 0);
+	}
+
 	/// Zombies spawn on a ring around the button, this many tiles out:
 	/// the furthest wall's distance plus padding, so they appear outside the base
 	pub fn spawn_ring_radius_tiles(&self) -> f32{
@@ -410,10 +426,14 @@ impl BattleContext{
 				let in_setup = battle_context.in_setup();
 				let button_pos = battle_context.button.pos;
 				let mut button_pressed = false;
-				for battle_player in &mut battle_context.players{
+				let mut archers = Vec::new();
+				for (index, battle_player) in battle_context.players.iter_mut().enumerate(){
 					let input_state = input_manager.get(battle_player.device);
 					let event = update_player(battle_player, input_state, &battle_context.ability_plots, &mut battle_context.walls, learning_timer, button_pos, in_setup);
 					button_pressed |= event == PlayerEvent::PressedButton;
+					if event == PlayerEvent::FireArrow{
+						archers.push(index);
+					}
 					if event == PlayerEvent::MeleeSwing{
 						melee_hit(battle_player, &mut battle_context.enemies, &battle_context.walls);
 						if my_sound_manager.is_registered("sword-swing"){
@@ -421,6 +441,14 @@ impl BattleContext{
 						}
 					}
 				}
+				//shots are resolved after everyone has moved, against what the team can see now
+				if !archers.is_empty(){
+					let visible_squares = battle_context.get_visible_squares();
+					for index in archers{
+						battle_context.fire_arrow(index, &visible_squares);
+					}
+				}
+				battle_context.friendly_projectiles.retain_mut(|arrow| arrow.update());
 				let difficulty = tuning::difficulty(battle_context.survival_ticks);
 				if button_pressed{
 					battle_context.button.press(difficulty, &mut battle_context.rng);
@@ -614,6 +642,10 @@ pub fn render_battle(canvas: &mut WindowCanvas, background_texture: &Texture, ct
 	for enemy in visible_enemies(ctx, &visible_squares, debug.fog_of_war){
 		enemy.render(canvas, background_texture, ctx);
 	}
+	render_aiming(canvas, ctx, &visible_squares, canvas_size);
+	for arrow in &ctx.friendly_projectiles{
+		arrow.render(canvas, background_texture, ctx);
+	}
 	for player in &ctx.players{
 		Hud::from_player(player).render(canvas, background_texture, ctx);
 	}
@@ -715,18 +747,96 @@ fn near_side_tile(wall: &WallSegment, from: GameCoord) -> GridCoord{
 	}
 }
 
+/// The zombie a ranged shot from this player would hit, as an index into `enemies`. A zombie
+/// can be targeted if it is within range and inside the aiming cone, its tile is visible to
+/// the team, and no wall or door is in the way (windows let shots through). Of those, the one
+/// closest to the centre of the aim wins, then the nearest.
+pub fn ranged_target(player: &BattlePlayerContext, enemies: &[Enemy], walls: &[WallSegment], visible_squares: &HashSet<GridCoord>) -> Option<usize>{
+	let range = tuning::RANGED_RANGE_TILES * GridCoord::grid_size() as f32;
+	let half_cone = (tuning::RANGED_CONE_DEGREES / 2.0).to_radians();
+	enemies.iter().enumerate()
+		.filter_map(|(index, enemy)| {
+			let (dx, dy) = ((enemy.pos.x - player.game_coord.x) as f32, (enemy.pos.y - player.game_coord.y) as f32);
+			let distance = (dx * dx + dy * dy).sqrt();
+			//facing angles have y pointing up, game coordinates have y pointing down
+			let off_aim = if distance < 1.0 { 0.0 } else { angle_between(player.facing_vector, (-dy).atan2(dx)) };
+			let targetable = distance <= range
+				&& off_aim <= half_cone
+				&& visible_squares.contains(&enemy.pos.to_grid_coord())
+				&& !line_blocked(player.game_coord, enemy.pos, walls, |wall| wall.variant.blocks_sight());
+			targetable.then_some((index, off_aim, distance))
+		})
+		.min_by(|a, b| a.1.partial_cmp(&b.1).unwrap().then(a.2.partial_cmp(&b.2).unwrap()))
+		.map(|(index, _, _)| index)
+}
+
+/// Size of the angle between two directions, in radians (0 to PI)
+fn angle_between(a: f32, b: f32) -> f32{
+	let tau = std::f32::consts::TAU;
+	let difference = (a - b).rem_euclid(tau);
+	difference.min(tau - difference)
+}
+
+/// Where a shot along the player's aim ends if it hits nothing: full range straight ahead
+fn ranged_miss_point(player: &BattlePlayerContext) -> GameCoord{
+	let range = tuning::RANGED_RANGE_TILES * GridCoord::grid_size() as f32;
+	GameCoord{
+		x: player.game_coord.x + (player.facing_vector.cos() * range) as i32,
+		y: player.game_coord.y - (player.facing_vector.sin() * range) as i32,
+	}
+}
+
 /// True if a wall that blocks zombies lies on the straight line between two points.
+fn wall_between(a: GameCoord, b: GameCoord, walls: &[WallSegment]) -> bool{
+	line_blocked(a, b, walls, |wall| wall.variant.blocks_zombies())
+}
+
+/// True if a wall matching `blocks` lies on the straight line between two points.
 /// Each wall is stretched by one unit at both ends, so a line passing exactly through the
 /// corner where two walls meet counts as blocked (no reaching through the seam).
-fn wall_between(a: GameCoord, b: GameCoord, walls: &[WallSegment]) -> bool{
+fn line_blocked(a: GameCoord, b: GameCoord, walls: &[WallSegment], blocks: impl Fn(&WallSegment) -> bool) -> bool{
 	walls.iter()
-		.filter(|wall| wall.variant.blocks_zombies())
+		.filter(|wall| blocks(wall))
 		.any(|wall| {
 			let (start, end) = wall.endpoints;
 			let (dx, dy) = ((end.x - start.x).signum(), (end.y - start.y).signum());
 			let stretched = ((start.x - dx, start.y - dy), (end.x + dx, end.y + dy));
 			line_to_line_intersect((a.into(), b.into()), stretched)
 		})
+}
+
+/// For each player aiming a ranged shot: the edges of their aiming cone out to full range,
+/// and an outline around the zombie they'd hit if they released now
+fn render_aiming(canvas: &mut WindowCanvas, ctx: &BattleContext, visible_squares: &HashSet<GridCoord>, canvas_size: (u32, u32)){
+	let camera = &ctx.camera_state;
+	let range = tuning::RANGED_RANGE_TILES * GridCoord::grid_size() as f32;
+	let half_cone = (tuning::RANGED_CONE_DEGREES / 2.0).to_radians();
+	for player in ctx.players.iter().filter(|player| matches!(player.state, PlayerState::RangeTargeting)){
+		let color = player.color();
+		let origin = player.game_coord.to_display_coord(camera.pos, camera.scale, canvas_size);
+		//cone edges, dimmed so they don't overpower the field
+		canvas.set_blend_mode(sdl2::render::BlendMode::Blend);
+		canvas.set_draw_color(Color::RGBA(color.r, color.g, color.b, 110));
+		for side in [-1.0, 1.0]{
+			let angle = player.facing_vector + side * half_cone;
+			let edge = GameCoord{
+				x: player.game_coord.x + (angle.cos() * range) as i32,
+				y: player.game_coord.y - (angle.sin() * range) as i32,
+			};
+			canvas.draw_line(origin, edge.to_display_coord(camera.pos, camera.scale, canvas_size)).unwrap();
+		}
+		canvas.set_blend_mode(sdl2::render::BlendMode::None);
+
+		if let Some(target) = ranged_target(player, &ctx.enemies, &ctx.walls, visible_squares){
+			let enemy = &ctx.enemies[target];
+			let size = (camera.scale * (Enemy::width() as f32 + 8.0)) as u32;
+			let outline = Rect::from_center(enemy.pos.to_display_coord(camera.pos, camera.scale, canvas_size), size, size);
+			canvas.set_draw_color(color);
+			canvas.draw_rect(outline).unwrap();
+			let inner = Rect::from_center(outline.center(), size.saturating_sub(2), size.saturating_sub(2));
+			canvas.draw_rect(inner).unwrap();
+		}
+	}
 }
 
 /// Text along the bottom of the screen that every player can see: setup instructions and
@@ -829,9 +939,7 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 		(PlayerState::Standing, Some(x), false, false) => {
 			battle_player.facing_vector = x;
 			battle_player.snapped_facing_vector = Direction::from_facing_vector(x);
-			const RUNNING_SPEED: f32 = BattlePlayerContext::running_speed();
-			battle_player.game_coord.y -= (battle_player.facing_vector.sin() * RUNNING_SPEED) as i32;
-			battle_player.game_coord.x += (battle_player.facing_vector.cos() * RUNNING_SPEED) as i32;
+			battle_player.step(battle_player.facing_vector, BattlePlayerContext::running_speed());
 			battle_player.state = PlayerState::Running;
 		},
 		(PlayerState::Standing,_, true, false) =>{
@@ -869,9 +977,7 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 			//still running
 			battle_player.facing_vector = x;
 			battle_player.snapped_facing_vector = Direction::from_facing_vector(x);
-			const RUNNING_SPEED: f32 = BattlePlayerContext::running_speed();
-			battle_player.game_coord.x += (battle_player.facing_vector.cos() * RUNNING_SPEED) as i32;
-			battle_player.game_coord.y -= (battle_player.facing_vector.sin() * RUNNING_SPEED) as i32;
+			battle_player.step(battle_player.facing_vector, BattlePlayerContext::running_speed());
 		},
 		(PlayerState::Running, _, true, false) =>{
 			battle_player.state = PlayerState::Learning(ActionButton::Primary, 0, learning_timer)
@@ -954,9 +1060,30 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 				PlayerState::MeleeAttacking(curr + 1, *max)
 			};
 		},
-		(PlayerState::RangeTargeting, _, _, _) =>{
-			battle_player.state = PlayerState::Standing;
-			//TODO implement
+		(PlayerState::RangeTargeting, facing, primary, secondary) =>{
+			if holding_slot_with(battle_player, *primary, *secondary, |ability| matches!(ability, RangeAttack)){
+				//aiming: the player can still move, at reduced speed, and faces the way they move
+				if let Some(angle) = facing{
+					battle_player.facing_vector = angle;
+					battle_player.snapped_facing_vector = Direction::from_facing_vector(angle);
+					battle_player.step(angle, BattlePlayerContext::running_speed() * tuning::AIMING_SPEED_FACTOR);
+				}
+			}else if !*primary && !*secondary{
+				//released: fire, then recover
+				battle_player.state = PlayerState::RangeAttacking(0, tuning::seconds(tuning::RANGED_RECOVERY_SECONDS));
+				return PlayerEvent::FireArrow;
+			}else{
+				//pressed the other button, or both: cancel without firing
+				battle_player.state = PlayerState::Standing;
+			}
+		},
+		(PlayerState::RangeAttacking(curr, max), _, _, _) =>{
+			//recovering from a shot: input is ignored until it finishes
+			battle_player.state = if curr + 1 >= *max{
+				PlayerState::Standing
+			}else{
+				PlayerState::RangeAttacking(curr + 1, *max)
+			};
 		},
 		(PlayerState::Healing(_,_), _, _, _) =>{
 			battle_player.state = PlayerState::Standing;
@@ -1000,7 +1127,7 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 				battle_player.state = PlayerState::Dead(ticks_left - 1);
 			}
 		},
-		(PlayerState::RangeAttacking(_,_), _, _, _) | (PlayerState::BuildChoosing, _, _, _) =>{
+		(PlayerState::BuildChoosing, _, _, _) =>{
 			battle_player.state = PlayerState::Standing;
 			//TODO implement
 		},
@@ -1013,6 +1140,8 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 enum PlayerEvent{
 	None,
 	PressedButton,
+	/// Released a ranged shot this tick
+	FireArrow,
 	/// Started a melee swing this tick: damage lands immediately
 	MeleeSwing,
 }
@@ -2258,5 +2387,253 @@ mod zombie_ai_tests {
 			let nearest = battle.walls.iter().map(|wall| wall_midpoint(wall).pythagorean_distance_to(&zombie.pos)).fold(f32::MAX, f32::min);
 			assert!(!chewing(zombie) || nearest <= 12.0, "chewing zombie from {:?} is {} units from the wall", start, nearest);
 		}
+	}
+}
+
+#[cfg(test)]
+mod ranged_tests {
+	use super::*;
+	use crate::battle_objects::buildables::WallVariant;
+	use crate::game_context::Player;
+
+	const TOUGH: u32 = 1000;
+
+	/// A round in progress: keyboard player on tile (10, 0) facing east, Ranged in primary
+	fn new_game() -> (GameObject, InputManager, SoundManager){
+		let mut battle = BattleContext::new(DeviceId::Keyboard);
+		battle.state = BattleState::Live;
+		battle.button.state = ButtonState::Inactive{ticks_left: 100_000};
+		battle.spawn_cooldown = 100_000;
+		battle.players[0].game_coord = GridCoord{x: 10, y: 0}.center();
+		battle.players[0].facing_vector = 0.0;
+		battle.players[0].snapped_facing_vector = Direction::East;
+		battle.players[0].ability_primary = RangeAttack;
+		let game = GameObject{ phase: GameContext::Battle(battle), player: Some(Player{device: DeviceId::Keyboard}), debug: DebugSettings::default() };
+		(game, InputManager::new(), SoundManager::new())
+	}
+
+	fn battle(game: &mut GameObject) -> &mut BattleContext{
+		let GameContext::Battle(battle) = &mut game.phase else { panic!("not in battle") };
+		battle
+	}
+
+	fn tick(game: &mut GameObject, input: &InputManager, sound: &mut SoundManager, times: u32){
+		for _ in 0..times{
+			BattleContext::handle_tick(game, input, sound);
+		}
+	}
+
+	/// A zombie that stays put for the test. It's given extra health so tests can see who was
+	/// hit, since a normal zombie dies to one shot
+	fn zombie_at(game: &mut GameObject, pos: GameCoord){
+		let mut zombie = Enemy::new(pos);
+		zombie.behavior = EnemyBehavior::Waiting(1_000_000);
+		zombie.attack_cooldown = 1_000_000;
+		zombie.health = (TOUGH, TOUGH);
+		battle(game).enemies.push(zombie);
+	}
+
+	fn healths(game: &mut GameObject) -> Vec<u32>{
+		battle(game).enemies.iter().map(|enemy| enemy.health.0).collect()
+	}
+
+	/// Aim for a few ticks, then release
+	fn shoot(game: &mut GameObject, input: &mut InputManager, sound: &mut SoundManager){
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(game, input, sound, 5);
+		input.input_for_test(DeviceId::Keyboard).btn_down = false;
+		tick(game, input, sound, 1);
+	}
+
+	fn recover(game: &mut GameObject, input: &InputManager, sound: &mut SoundManager){
+		tick(game, input, sound, tuning::seconds(tuning::RANGED_RECOVERY_SECONDS) + 1);
+	}
+
+	#[test]
+	fn holding_aims_and_releasing_fires(){
+		let (mut game, mut input, mut sound) = new_game();
+		zombie_at(&mut game, GridCoord{x: 14, y: 0}.center());
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, 20);
+		assert_eq!(healths(&mut game), vec![TOUGH], "nothing happens while aiming");
+		assert!(matches!(battle(&mut game).players[0].state, PlayerState::RangeTargeting));
+		input.input_for_test(DeviceId::Keyboard).btn_down = false;
+		tick(&mut game, &input, &mut sound, 1);
+		assert_eq!(healths(&mut game), vec![TOUGH - tuning::RANGED_DAMAGE]);
+		assert_eq!(battle(&mut game).friendly_projectiles.len(), 1, "an arrow flies out");
+	}
+
+	#[test]
+	fn shots_come_no_faster_than_the_recovery(){
+		let (mut game, mut input, mut sound) = new_game();
+		zombie_at(&mut game, GridCoord{x: 14, y: 0}.center());
+		shoot(&mut game, &mut input, &mut sound);
+		//straight away again: still recovering, so this press is ignored
+		shoot(&mut game, &mut input, &mut sound);
+		assert_eq!(healths(&mut game), vec![TOUGH - tuning::RANGED_DAMAGE]);
+		recover(&mut game, &input, &mut sound);
+		shoot(&mut game, &mut input, &mut sound);
+		assert_eq!(healths(&mut game), vec![TOUGH - 2 * tuning::RANGED_DAMAGE]);
+	}
+
+	#[test]
+	fn one_shot_kills_a_normal_zombie(){
+		let (mut game, mut input, mut sound) = new_game();
+		zombie_at(&mut game, GridCoord{x: 14, y: 0}.center());
+		battle(&mut game).enemies[0].health = Enemy::new(GameCoord{x: 0, y: 0}).health;
+		shoot(&mut game, &mut input, &mut sound);
+		assert!(battle(&mut game).enemies.is_empty());
+	}
+
+	#[test]
+	fn zombies_outside_the_cone_are_missed_and_the_arrow_flies_to_full_range(){
+		let (mut game, mut input, mut sound) = new_game();
+		zombie_at(&mut game, GridCoord{x: 12, y: 2}.center()); //45 degrees off the aim
+		shoot(&mut game, &mut input, &mut sound);
+		assert_eq!(healths(&mut game), vec![TOUGH]);
+		let arrow = &battle(&mut game).friendly_projectiles[0];
+		let range = (tuning::RANGED_RANGE_TILES * GridCoord::grid_size() as f32) as i32;
+		assert_eq!(arrow.target_pos, GameCoord{x: GridCoord{x: 10, y: 0}.center().x + range, y: 0});
+	}
+
+	#[test]
+	fn the_zombie_closest_to_the_centre_of_the_aim_is_chosen_over_a_nearer_one(){
+		let (mut game, mut input, mut sound) = new_game();
+		zombie_at(&mut game, GameCoord{x: GridCoord{x: 12, y: 0}.center().x, y: 8}); //nearer, about 11 degrees off
+		zombie_at(&mut game, GridCoord{x: 15, y: 0}.center()); //further, dead centre
+		shoot(&mut game, &mut input, &mut sound);
+		assert_eq!(healths(&mut game), vec![TOUGH, TOUGH - tuning::RANGED_DAMAGE]);
+	}
+
+	#[test]
+	fn walls_and_doors_block_shots_but_windows_do_not(){
+		for (variant, expect_hit) in [(WallVariant::Wall, false), (WallVariant::Door, false), (WallVariant::Window, true)]{
+			let (mut game, mut input, mut sound) = new_game();
+			let tile = GridCoord{x: 11, y: 0};
+			let mut wall = WallSegment::new((tile.top_right(), tile.bottom_right()));
+			wall.variant = variant;
+			battle(&mut game).walls.push(wall);
+			zombie_at(&mut game, GridCoord{x: 13, y: 0}.center());
+			shoot(&mut game, &mut input, &mut sound);
+			let expected = if expect_hit { TOUGH - tuning::RANGED_DAMAGE } else { TOUGH };
+			assert_eq!(healths(&mut game), vec![expected], "{:?}", variant);
+		}
+	}
+
+	#[test]
+	fn zombies_beyond_sight_need_vision_or_a_spotter(){
+		//8 tiles away: within shooting range, beyond normal 5-tile sight
+		let far = GridCoord{x: 18, y: 0}.center();
+
+		let (mut game, mut input, mut sound) = new_game();
+		zombie_at(&mut game, far);
+		shoot(&mut game, &mut input, &mut sound);
+		assert_eq!(healths(&mut game), vec![TOUGH], "nobody can see it, so it can't be shot");
+
+		let (mut game, mut input, mut sound) = new_game();
+		battle(&mut game).players[0].ability_secondary = Vision;
+		zombie_at(&mut game, far);
+		shoot(&mut game, &mut input, &mut sound);
+		assert_eq!(healths(&mut game), vec![TOUGH - tuning::RANGED_DAMAGE], "Vision extends sight far enough");
+
+		let (mut game, mut input, mut sound) = new_game();
+		let mut spotter = BattlePlayerContext::new(DeviceId::Gamepad(1), 1);
+		spotter.game_coord = GridCoord{x: 15, y: 0}.center();
+		spotter.snapped_facing_vector = Direction::East;
+		battle(&mut game).players.push(spotter);
+		zombie_at(&mut game, far);
+		shoot(&mut game, &mut input, &mut sound);
+		assert_eq!(healths(&mut game), vec![TOUGH - tuning::RANGED_DAMAGE], "a teammate can spot for the archer");
+	}
+
+	#[test]
+	fn aiming_moves_at_half_speed_and_turns_to_face_the_movement(){
+		let (mut game, mut input, mut sound) = new_game();
+		zombie_at(&mut game, GridCoord{x: 10, y: -4}.center()); //due north
+		let start = battle(&mut game).players[0].game_coord;
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, 2);
+		input.input_for_test(DeviceId::Keyboard).dpad_up = true;
+		tick(&mut game, &input, &mut sound, 10);
+		input.input_for_test(DeviceId::Keyboard).dpad_up = false;
+		let aimed = battle(&mut game).players[0].game_coord;
+		let running_distance = BattlePlayerContext::running_speed() * 10.0;
+		assert_eq!(aimed.x, start.x);
+		assert_eq!(start.y - aimed.y, (running_distance * tuning::AIMING_SPEED_FACTOR) as i32, "half of running speed");
+		input.input_for_test(DeviceId::Keyboard).btn_down = false;
+		tick(&mut game, &input, &mut sound, 1);
+		assert_eq!(healths(&mut game), vec![TOUGH - tuning::RANGED_DAMAGE], "turned north and hit the zombie there");
+	}
+
+	#[test]
+	fn running_is_twice_as_fast_as_aiming(){
+		let (mut game, mut input, mut sound) = new_game();
+		let start = battle(&mut game).players[0].game_coord;
+		input.input_for_test(DeviceId::Keyboard).dpad_up = true;
+		tick(&mut game, &input, &mut sound, 10);
+		let ran = start.y - battle(&mut game).players[0].game_coord.y;
+		assert_eq!(ran, (BattlePlayerContext::running_speed() * 10.0) as i32);
+	}
+
+	#[test]
+	fn slow_diagonal_movement_is_not_lost_to_rounding(){
+		let mut player = BattlePlayerContext::new(DeviceId::Keyboard, 0);
+		let start = player.game_coord;
+		for _ in 0..100{
+			player.step(std::f32::consts::FRAC_PI_4, 1.5);
+		}
+		//150 units along the diagonal is about 106 along each axis
+		assert!((player.game_coord.x - start.x - 106).abs() <= 1, "moved {} in x", player.game_coord.x - start.x);
+		assert!((start.y - player.game_coord.y - 106).abs() <= 1, "moved {} in y", start.y - player.game_coord.y);
+	}
+
+	#[test]
+	fn pressing_the_other_button_cancels_the_shot(){
+		let (mut game, mut input, mut sound) = new_game();
+		zombie_at(&mut game, GridCoord{x: 14, y: 0}.center());
+		input.input_for_test(DeviceId::Keyboard).btn_down = true;
+		tick(&mut game, &input, &mut sound, 5);
+		input.input_for_test(DeviceId::Keyboard).btn_right = true;
+		tick(&mut game, &input, &mut sound, 1);
+		input.input_for_test(DeviceId::Keyboard).btn_down = false;
+		input.input_for_test(DeviceId::Keyboard).btn_right = false;
+		tick(&mut game, &input, &mut sound, 2);
+		assert_eq!(healths(&mut game), vec![TOUGH]);
+		assert!(battle(&mut game).friendly_projectiles.is_empty());
+	}
+
+	#[test]
+	fn ranged_does_nothing_during_setup(){
+		let (mut game, mut input, mut sound) = new_game();
+		battle(&mut game).button.state = ButtonState::NeverPressed;
+		zombie_at(&mut game, GridCoord{x: 14, y: 0}.center());
+		shoot(&mut game, &mut input, &mut sound);
+		assert_eq!(healths(&mut game), vec![TOUGH]);
+	}
+
+	#[test]
+	fn arrows_fly_to_their_target_and_disappear(){
+		let (mut game, mut input, mut sound) = new_game();
+		zombie_at(&mut game, GridCoord{x: 14, y: 0}.center());
+		shoot(&mut game, &mut input, &mut sound);
+		assert_eq!(battle(&mut game).friendly_projectiles.len(), 1);
+		tick(&mut game, &input, &mut sound, 20);
+		assert!(battle(&mut game).friendly_projectiles.is_empty());
+	}
+
+	#[test]
+	fn a_spotter_seeing_through_does_not_let_shots_pass_through_a_wall(){
+		let (mut game, mut input, mut sound) = new_game();
+		//wall right in front of the archer; a teammate on the far side can see the zombie
+		let tile = GridCoord{x: 10, y: 0};
+		battle(&mut game).walls.push(WallSegment::new((tile.top_right(), tile.bottom_right())));
+		let mut spotter = BattlePlayerContext::new(DeviceId::Gamepad(1), 1);
+		spotter.game_coord = GridCoord{x: 12, y: 0}.center();
+		spotter.snapped_facing_vector = Direction::East;
+		battle(&mut game).players.push(spotter);
+		zombie_at(&mut game, GridCoord{x: 14, y: 0}.center());
+		assert!(battle(&mut game).get_visible_squares().contains(&GridCoord{x: 14, y: 0}), "the spotter sees it");
+		shoot(&mut game, &mut input, &mut sound);
+		assert_eq!(healths(&mut game), vec![TOUGH], "but the archer's line of fire is blocked");
 	}
 }

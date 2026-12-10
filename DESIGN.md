@@ -82,9 +82,10 @@ Hits every enemy in a row of three tiles, the tile directly in front of the play
 Passive. Halves all damage the player takes. Designed for melee players, who spend the most time next to zombies.
 
 ### Ranged
-- Hits one enemy per shot, in the direction the player is facing.
+- **Aim and release:** holding the button aims. The player can still move while aiming, at half speed, and faces (aims) the way they move; the cone's edges are shown and the enemy that would be hit is outlined. Releasing fires, then a short recovery before the next shot. Pressing the other ability button while aiming cancels.
+- Hits one enemy per shot, in the direction the player is facing. Damage lands as the shot is released; the arrow in flight is just for show. With no target, the arrow flies out to full range and misses.
 - **Targeting:** rays are cast in a 30° cone centred on the player's facing direction, out to the ranged attack's range. Walls and doors stop these rays; windows don't. An enemy can be targeted only if a ray reaches it **and** its tile is visible to the team.
-- Of the targetable enemies, the shot picks the one closest to the centre of the cone.
+- Of the targetable enemies, the shot picks the one closest to the centre of the cone, then the nearest.
 - Range is longer than a player's normal sight, so archers depend on a spotter or on taking Vision themselves.
 
 ### Vision
@@ -212,7 +213,9 @@ Numbers the design or code already commits to. Everything marked *TBD* needs a v
 | Repair bar | 1.5 s, restoring 50 health (placeholder) |
 | Heal bar length | *TBD* |
 | Wall max health by tier (1 / 2 / 3) | 100 / 200 / 300 (placeholder) |
-| Ranged range | *TBD* (longer than 10 tiles?) |
+| Ranged range | 14 tiles (placeholder) |
+| Ranged damage and recovery | 100 per hit (one shot kills a zombie), 0.6 s recovery after each shot (placeholder) |
+| Movement while aiming | half of running speed (placeholder) |
 | Zombie spawn ring radius | furthest wall + 8 tiles |
 | Player / zombie / wall health and damage | 100 health each, zombie attack 12 (code defaults) |
 | Zombie speed, detection radius | *TBD* |
