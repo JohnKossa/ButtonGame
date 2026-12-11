@@ -293,6 +293,55 @@ fn zombie(noise: &mut Noise, pitch: f32, length: f32) -> Vec<f32>{
 	normalise(out, 0.75)
 }
 
+/// A tone with odd harmonics, buzzier than a sine (between a sine and a square wave), so it cuts
+/// through everything else like an alarm should
+fn buzzy(freq: f32, seconds: f32) -> Vec<f32>{
+	(0..samples(seconds)).map(|i| {
+		let t = time(i);
+		let edge = attack(t, 0.008) * attack(seconds - t, 0.015);
+		((TAU * freq * t).sin() + 0.33 * (TAU * freq * 3.0 * t).sin() + 0.15 * (TAU * freq * 5.0 * t).sin()) * edge
+	}).collect()
+}
+
+/// Button alarm: an urgent two-tone "dee-daa" three times over
+fn button_alarm(_noise: &mut Noise) -> Vec<f32>{
+	let note = 0.16;
+	let mut out = silence(note * 6.0 + 0.05);
+	for n in 0..6{
+		let freq = if n % 2 == 0 { 880.0 } else { 660.0 };
+		mix(&mut out, &buzzy(freq, note - 0.01), n as f32 * note, 1.0);
+	}
+	normalise(out, 0.8)
+}
+
+/// Button press: a chunky mechanical click, then a bell ringing out in relief
+fn button_press(noise: &mut Noise) -> Vec<f32>{
+	let mut out = silence(1.0);
+	mix(&mut out, &noise_burst(noise, 0.02, 0.012, 0.8), 0.0, 0.6);
+	mix(&mut out, &thud(200.0, 90.0, 0.12), 0.0, 0.8);
+	mix(&mut out, &noise_burst(noise, 0.015, 0.01, 0.6), 0.05, 0.35);
+	let bell = partials(880.0, &[(1.0, 1.0, 0.85), (2.0, 0.5, 0.6), (3.01, 0.3, 0.4), (4.17, 0.2, 0.3), (5.43, 0.1, 0.2)], 0.9);
+	mix(&mut out, &bell, 0.07, 0.6);
+	normalise(out, 0.8)
+}
+
+/// Learning an ability: a rising "bwoop", then two bright notes, like picking up a power-up
+fn learn(_noise: &mut Noise) -> Vec<f32>{
+	let sweep_seconds = 0.16;
+	let mut phase = 0.0;
+	let sweep: Vec<f32> = (0..samples(sweep_seconds)).map(|i| {
+		let t = time(i);
+		let freq = 300.0 * 3.0f32.powf(t / sweep_seconds);
+		phase += TAU * freq / RATE as f32;
+		(phase.sin() + 0.2 * (2.0 * phase).sin()) * attack(t, 0.01) * attack(sweep_seconds - t, 0.03)
+	}).collect();
+	let mut out = silence(0.55);
+	mix(&mut out, &sweep, 0.0, 0.8);
+	mix(&mut out, &chime(1174.66, 0.3), 0.15, 0.5);
+	mix(&mut out, &chime(1567.98, 0.35), 0.21, 0.5);
+	normalise(out, 0.7)
+}
+
 fn main(){
 	fs::create_dir_all(OUT_DIR).unwrap();
 	let mut noise = Noise(0x2545F4914F6CDD1D);
@@ -312,4 +361,8 @@ fn main(){
 	write_wav("zombie_attack_1", &zombie(&mut noise, 85.0, 0.45));
 	write_wav("zombie_attack_2", &zombie(&mut noise, 70.0, 0.55));
 	write_wav("zombie_attack_3", &zombie(&mut noise, 100.0, 0.4));
+	//newer sounds each get their own noise, so adding or changing one never alters the others
+	write_wav("button_alarm", &button_alarm(&mut Noise(0xD1B54A32D192ED03)));
+	write_wav("button_press", &button_press(&mut Noise(0xABCDEF1234567891)));
+	write_wav("learn", &learn(&mut Noise(0x6C8E9CF570932BD5)));
 }

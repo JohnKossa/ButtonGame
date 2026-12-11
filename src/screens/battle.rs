@@ -565,14 +565,20 @@ impl BattleContext{
 				battle_context.friendly_projectiles.retain_mut(|arrow| arrow.update());
 				battle_context.wards.retain_mut(|ward| ward.update());
 				let difficulty = tuning::difficulty(battle_context.survival_ticks);
-				if button_pressed{
-					battle_context.button.press(difficulty, &mut battle_context.rng);
+				if button_pressed && battle_context.button.press(difficulty, &mut battle_context.rng){
+					my_sound_manager.effects.play(Sfx::ButtonPress);
 				}
 				if !battle_context.in_setup(){
 					battle_context.survival_ticks += 1;
-					if !button_frozen && battle_context.button.update(difficulty) == ButtonEvent::Lost{
-						battle_context.reset_after_loss();
-						return;
+					if !button_frozen{
+						match battle_context.button.update(difficulty){
+							ButtonEvent::Lost => {
+								battle_context.reset_after_loss();
+								return;
+							},
+							ButtonEvent::Activated => my_sound_manager.effects.play(Sfx::ButtonAlarm),
+							ButtonEvent::None => (),
+						}
 					}
 				}
 				if !battle_context.in_setup(){
@@ -1113,7 +1119,7 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 			let player_grid = battle_player.game_coord.to_grid_coord();
 			let player_in_plot = ability_plots.iter().find(|plot| plot.pos == player_grid);
 			if let Some(_) = player_in_plot {
-				battle_player.state = PlayerState::Learning(ActionButton::Primary, 0, learning_timer)
+				battle_player.state = PlayerState::Learning(ActionButton::Primary, 1, learning_timer)
 			}else {
 				//otherwise, activate the ability assigned to primary
 				battle_player.state = activation_state(battle_player.ability_primary, battle_player, button_pos, in_setup, walls, heal_available);
@@ -1127,7 +1133,7 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 			let player_grid = battle_player.game_coord.to_grid_coord();
 			let player_in_plot = ability_plots.iter().find(|plot| plot.pos == player_grid);
 			if let Some(_) = player_in_plot {
-				battle_player.state = PlayerState::Learning(ActionButton::Secondary, 0, learning_timer)
+				battle_player.state = PlayerState::Learning(ActionButton::Secondary, 1, learning_timer)
 			}else{
 				//otherwise, activate the ability assigned to secondary
 				battle_player.state = activation_state(battle_player.ability_secondary, battle_player, button_pos, in_setup, walls, heal_available);
@@ -1146,10 +1152,10 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 			battle_player.step(battle_player.facing_vector, BattlePlayerContext::running_speed());
 		},
 		(PlayerState::Running, _, true, false) =>{
-			battle_player.state = PlayerState::Learning(ActionButton::Primary, 0, learning_timer)
+			battle_player.state = PlayerState::Learning(ActionButton::Primary, 1, learning_timer)
 		},
 		(PlayerState::Running, _, false, true) =>{
-			battle_player.state = PlayerState::Learning(ActionButton::Secondary, 0, learning_timer)
+			battle_player.state = PlayerState::Learning(ActionButton::Secondary, 1, learning_timer)
 		},
 		(PlayerState::Running, None, _, _) =>{
 			battle_player.state = PlayerState::Standing;
@@ -1161,7 +1167,7 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 		(PlayerState::Learning(_,_,_),_,false,false) =>{
 			battle_player.state = PlayerState::Standing;
 		},
-		(PlayerState::Learning(ActionButton::Primary, curr, max), _, true, false) if curr < max => {
+		(PlayerState::Learning(ActionButton::Primary, curr, max), _, true, false) if curr + 1 < *max => {
 			//if player is standing in a learning zone
 			let player_grid = battle_player.game_coord.to_grid_coord();
 			let player_in_plot = ability_plots.iter().find(|plot| plot.pos == player_grid);
@@ -1171,16 +1177,21 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 				battle_player.state = PlayerState::Standing;
 			}
 		},
-		(PlayerState::Learning(ActionButton::Primary, curr, max), _, true, false) if curr >= max => {
+		(PlayerState::Learning(ActionButton::Primary, curr, max), _, true, false) if curr + 1 >= *max => {
 			let player_grid_square = battle_player.game_coord.to_grid_coord();
 			let active_plot = ability_plots.iter()
 					.find(|plot| plot.pos == player_grid_square);
-			if let Some(plot) = active_plot {
-				battle_player.ability_primary = plot.ability;
-			}
 			battle_player.state = PlayerState::Standing;
+			if let Some(plot) = active_plot {
+				//holding on a tile re-learns what's already there: only a new ability makes a sound
+				let changed = battle_player.ability_primary != plot.ability;
+				battle_player.ability_primary = plot.ability;
+				if changed{
+					return PlayerEvent::Sound(Sfx::Learn);
+				}
+			}
 		},
-		(PlayerState::Learning(ActionButton::Secondary, curr, max), _, false, true) if curr < max => {
+		(PlayerState::Learning(ActionButton::Secondary, curr, max), _, false, true) if curr + 1 < *max => {
 			let player_grid = battle_player.game_coord.to_grid_coord();
 			let player_in_plot = ability_plots.iter().find(|plot| plot.pos == player_grid);
 			if let Some(_) = player_in_plot {
@@ -1189,14 +1200,18 @@ fn update_player(battle_player: &mut BattlePlayerContext, input_state: &InputSta
 				battle_player.state = PlayerState::Standing;
 			}
 		}
-		(PlayerState::Learning(ActionButton::Secondary, curr, max), _, false, true) if curr >= max => {
+		(PlayerState::Learning(ActionButton::Secondary, curr, max), _, false, true) if curr + 1 >= *max => {
 			let player_grid_square = battle_player.game_coord.to_grid_coord();
 			let active_plot = ability_plots.iter()
 					.find(|plot| plot.pos == player_grid_square);
-			if let Some(plot) = active_plot {
-				battle_player.ability_secondary = plot.ability;
-			}
 			battle_player.state = PlayerState::Standing;
+			if let Some(plot) = active_plot {
+				let changed = battle_player.ability_secondary != plot.ability;
+				battle_player.ability_secondary = plot.ability;
+				if changed{
+					return PlayerEvent::Sound(Sfx::Learn);
+				}
+			}
 		},
 		(PlayerState::Learning(_,_,_), _, _, _) => {
 			//switched buttons or pressed both mid-learn: cancel
@@ -3574,7 +3589,62 @@ mod sound_tests {
 	}
 
 	#[test]
-	fn releasing_the_bow_twangs_even_with_nothing_to_hit(){
+	fn learning_an_ability_from_a_tile_sounds_once_it_is_learned(){
+		let (mut game, mut input, mut sound) = new_game(Blank);
+		let plot = battle(&mut game).ability_plots[0].clone();
+		battle(&mut game).players[0].game_coord = plot.pos.center();
+		let learning = battle(&mut game).get_learning_time();
+		assert_eq!(hold(&mut game, &mut input, &mut sound, learning - 5), vec![], "let go too early: not learned");
+		//held well past the bar, which starts re-learning the same ability: still only one sound
+		assert_eq!(hold(&mut game, &mut input, &mut sound, learning * 3), vec![Sfx::Learn]);
+		assert_eq!(battle(&mut game).players[0].ability_primary, plot.ability);
+	}
+
+	#[test]
+	fn the_learning_bar_takes_exactly_the_learning_time_with_either_button(){
+		for secondary in [false, true]{
+			let (mut game, mut input, mut sound) = new_game(Blank);
+			let plot = battle(&mut game).ability_plots[0].clone();
+			battle(&mut game).players[0].game_coord = plot.pos.center();
+			let learning = battle(&mut game).get_learning_time();
+			let keys = input.input_for_test(DeviceId::Keyboard);
+			if secondary { keys.btn_right = true; } else { keys.btn_down = true; }
+			for _ in 0..learning - 1{
+				BattleContext::handle_tick(&mut game, &input, &mut sound);
+			}
+			let learned = |game: &mut GameObject| if secondary { battle(game).players[0].ability_secondary } else { battle(game).players[0].ability_primary };
+			assert_eq!(learned(&mut game), Blank, "not yet, one tick short");
+			BattleContext::handle_tick(&mut game, &input, &mut sound);
+			assert_eq!(learned(&mut game), plot.ability, "learned on tick {}", learning);
+		}
+	}
+
+	#[test]
+	fn the_button_sounds_an_alarm_when_it_activates_and_a_bell_when_pressed(){
+		let (mut game, mut input, mut sound) = new_game(ButtonPress);
+		battle(&mut game).players[0].game_coord = GridCoord{x: 1, y: 0}.center();
+		battle(&mut game).button.state = ButtonState::Inactive{ticks_left: 3};
+		let input_idle = InputManager::new();
+		for _ in 0..10{
+			BattleContext::handle_tick(&mut game, &input_idle, &mut sound);
+		}
+		assert_eq!(sound.effects.played, vec![Sfx::ButtonAlarm], "one alarm as it activates");
+		assert_eq!(hold(&mut game, &mut input, &mut sound, tuning::seconds(tuning::PRESS_SECONDS)), vec![Sfx::ButtonPress]);
+		//pressing an inactive button does nothing, so it makes no sound
+		assert_eq!(hold(&mut game, &mut input, &mut sound, tuning::seconds(tuning::PRESS_SECONDS)), vec![]);
+	}
+
+	#[test]
+	fn the_first_press_that_starts_the_round_rings_too(){
+		let (mut game, mut input, mut sound) = new_game(ButtonPress);
+		battle(&mut game).players[0].game_coord = GridCoord{x: 1, y: 0}.center();
+		battle(&mut game).button.state = ButtonState::NeverPressed;
+		assert_eq!(hold(&mut game, &mut input, &mut sound, tuning::seconds(tuning::PRESS_SECONDS)), vec![Sfx::ButtonPress]);
+		assert!(!battle(&mut game).in_setup());
+	}
+
+	#[test]
+	fn releasing_the_bow_fwips_even_with_nothing_to_hit(){
 		let (mut game, mut input, mut sound) = new_game(RangeAttack);
 		assert_eq!(hold(&mut game, &mut input, &mut sound, 5), vec![Sfx::Bow]);
 	}

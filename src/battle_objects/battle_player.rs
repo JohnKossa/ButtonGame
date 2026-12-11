@@ -346,7 +346,7 @@ pub enum PlayerState{
 	Dead(u32),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ability{
 	Blank,
 	MeleeAttack,

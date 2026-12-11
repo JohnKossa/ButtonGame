@@ -19,6 +19,8 @@ pub enum ButtonState{
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ButtonEvent{
 	None,
+	/// The button just went active: someone needs to press it
+	Activated,
 	/// The active countdown ran out: the team loses
 	Lost,
 }
@@ -40,7 +42,7 @@ impl Button {
 			ButtonState::NeverPressed => ButtonEvent::None,
 			ButtonState::Inactive{ticks_left: 0} => {
 				self.state = ButtonState::Active{ticks_left: tuning::countdown_ticks(difficulty)};
-				ButtonEvent::None
+				ButtonEvent::Activated
 			},
 			ButtonState::Inactive{ticks_left} => {
 				self.state = ButtonState::Inactive{ticks_left: ticks_left - 1};
@@ -55,14 +57,15 @@ impl Button {
 	}
 
 	/// A player finished pressing. Starts the round from setup, or silences an active button.
-	/// Pressing an inactive button does nothing.
-	pub fn press(&mut self, difficulty: f32, rng: &mut Rng){
+	/// Pressing an inactive button does nothing. Returns whether the press did anything.
+	pub fn press(&mut self, difficulty: f32, rng: &mut Rng) -> bool{
 		match self.state{
 			ButtonState::NeverPressed | ButtonState::Active{..} => {
 				let (min, max) = tuning::inactive_range_ticks(difficulty);
 				self.state = ButtonState::Inactive{ticks_left: rng.range(min, max)};
+				true
 			},
-			ButtonState::Inactive{..} => (),
+			ButtonState::Inactive{..} => false,
 		}
 	}
 
@@ -110,7 +113,10 @@ mod tests{
 		let mut button = Button{pos: GridCoord{x: 0, y: 0}, state: ButtonState::Inactive{ticks_left: 2}};
 		button.update(0.0);
 		button.update(0.0);
-		assert_eq!(button.update(0.0), ButtonEvent::None);
+		assert_eq!(button.update(0.0), ButtonEvent::Activated, "activating is announced");
+		assert_eq!(button.update(0.0), ButtonEvent::None, "but only once");
+		assert_eq!(button.state, ButtonState::Active{ticks_left: tuning::countdown_ticks(0.0) - 1});
+		button.state = ButtonState::Active{ticks_left: tuning::countdown_ticks(0.0)};
 		assert_eq!(button.state, ButtonState::Active{ticks_left: tuning::countdown_ticks(0.0)});
 		let mut lost_after = None;
 		for tick in 0..tuning::countdown_ticks(0.0) + 5{
@@ -126,10 +132,10 @@ mod tests{
 	fn pressing_active_button_makes_it_safe_and_pressing_inactive_does_nothing(){
 		let mut rng = Rng::new(42);
 		let mut button = Button{pos: GridCoord{x: 0, y: 0}, state: ButtonState::Active{ticks_left: 5}};
-		button.press(0.0, &mut rng);
+		assert!(button.press(0.0, &mut rng));
 		assert!(matches!(button.state, ButtonState::Inactive{..}));
 		button.state = ButtonState::Inactive{ticks_left: 3};
-		button.press(0.0, &mut rng);
+		assert!(!button.press(0.0, &mut rng));
 		assert_eq!(button.state, ButtonState::Inactive{ticks_left: 3});
 	}
 

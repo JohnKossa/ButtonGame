@@ -150,10 +150,15 @@ pub enum Sfx{
 	Heal,
 	Ward,
 	ZombieAttack,
+	ButtonAlarm,
+	ButtonPress,
+	/// Learning an ability from an ability tile
+	Learn,
 }
 
 impl Sfx{
-	pub const ALL: [Sfx; 9] = [Sfx::Bow, Sfx::Build, Sfx::Upgrade, Sfx::Repair, Sfx::Window, Sfx::Door, Sfx::Heal, Sfx::Ward, Sfx::ZombieAttack];
+	pub const ALL: [Sfx; 12] = [Sfx::Bow, Sfx::Build, Sfx::Upgrade, Sfx::Repair, Sfx::Window, Sfx::Door, Sfx::Heal, Sfx::Ward, Sfx::ZombieAttack,
+		Sfx::ButtonAlarm, Sfx::ButtonPress, Sfx::Learn];
 
 	pub fn files(self) -> &'static [&'static str]{
 		match self{
@@ -170,6 +175,9 @@ impl Sfx{
 				"assets/sounds/sfx/zombie_attack_2.wav",
 				"assets/sounds/sfx/zombie_attack_3.wav",
 			],
+			Sfx::ButtonAlarm => &["assets/sounds/sfx/button_alarm.wav"],
+			Sfx::ButtonPress => &["assets/sounds/sfx/button_press.wav"],
+			Sfx::Learn => &["assets/sounds/sfx/learn.wav"],
 		}
 	}
 
@@ -178,6 +186,8 @@ impl Sfx{
 		match self{
 			Sfx::Door => 0.9,
 			Sfx::ZombieAttack => 0.4,
+			//a sustained tone, so already the loudest effect even at a lower volume
+			Sfx::ButtonAlarm => 0.35,
 			_ => 0.5,
 		}
 	}
