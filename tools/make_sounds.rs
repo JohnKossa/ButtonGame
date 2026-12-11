@@ -293,25 +293,37 @@ fn zombie(noise: &mut Noise, pitch: f32, length: f32) -> Vec<f32>{
 	normalise(out, 0.75)
 }
 
-/// A tone with odd harmonics, buzzier than a sine (between a sine and a square wave), so it cuts
-/// through everything else like an alarm should
-fn buzzy(freq: f32, seconds: f32) -> Vec<f32>{
-	(0..samples(seconds)).map(|i| {
+/// Button alarm: one low klaxon blast, like an alert on a ship or a factory floor. Two slightly
+/// detuned buzzy oscillators (the detuning gives a rough beating) swoop up to pitch as the horn
+/// spins up, rasp like a vibrating diaphragm, and sag a little as it winds down. Band-pass
+/// resonances give it a horn's nasal honk.
+fn button_alarm(noise: &mut Noise) -> Vec<f32>{
+	let seconds = 1.2;
+	let pitch = 233.0;
+	let (mut phase_a, mut phase_b) = (0.0f32, 0.0f32);
+	let raw: Vec<f32> = (0..samples(seconds)).map(|i| {
 		let t = time(i);
-		let edge = attack(t, 0.008) * attack(seconds - t, 0.015);
-		((TAU * freq * t).sin() + 0.33 * (TAU * freq * 3.0 * t).sin() + 0.15 * (TAU * freq * 5.0 * t).sin()) * edge
-	}).collect()
-}
-
-/// Button alarm: an urgent two-tone "dee-daa" three times over
-fn button_alarm(_noise: &mut Noise) -> Vec<f32>{
-	let note = 0.16;
-	let mut out = silence(note * 6.0 + 0.05);
-	for n in 0..6{
-		let freq = if n % 2 == 0 { 880.0 } else { 660.0 };
-		mix(&mut out, &buzzy(freq, note - 0.01), n as f32 * note, 1.0);
-	}
-	normalise(out, 0.8)
+		//spin up over the first tenth of a second, droop over the last fifth
+		let spin_up = 0.75 + 0.25 * (1.0 - (-t / 0.035).exp());
+		let wind_down = 1.0 - 0.08 * ((t - (seconds - 0.22)) / 0.22).max(0.0);
+		let freq = pitch * spin_up * wind_down;
+		phase_a = (phase_a + freq / RATE as f32) % 1.0;
+		phase_b = (phase_b + freq * 1.012 / RATE as f32) % 1.0;
+		//a sawtooth and a square, for a brassy buzz
+		let saw = phase_a * 2.0 - 1.0;
+		let square = if phase_b < 0.5 { 0.8 } else { -0.8 };
+		//the diaphragm's rasp: a fast flutter in loudness, plus a little hiss
+		let rasp = 1.0 + 0.3 * (TAU * 38.0 * t).sin();
+		let envelope = attack(t, 0.04) * attack(seconds - t, 0.18);
+		((saw + square) * rasp + 0.15 * noise.next()) * envelope
+	}).collect();
+	//a horn's resonances, and a smoothed copy of the raw buzz for body
+	let honk: Vec<f32> = bandpass(&raw, 650.0, 2.0).iter()
+		.zip(bandpass(&raw, 1300.0, 3.0))
+		.zip(lowpass(&raw, 0.15))
+		.map(|((a, b), body)| a + 0.6 * b + 0.5 * body)
+		.collect();
+	normalise(honk, 0.8)
 }
 
 /// Button press: a chunky mechanical click, then a bell ringing out in relief

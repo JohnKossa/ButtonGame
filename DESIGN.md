@@ -217,7 +217,7 @@ Sound effects are synthesised by `tools/make_sounds.rs` (`cargo run --example ma
 | Turned into a door | Creaking hinge and latch |
 | Teammate healed | Rising chime |
 | Ward planted | Magical hum with sparkles |
-| Button activates | Urgent two-tone alarm, three times over |
+| Button activates | One low klaxon blast, like an alert on a ship or factory floor |
 | Button pressed (including the first press that starts the round) | Chunky click, then a bell ringing out. No sound for pressing an inactive button, since that does nothing |
 | Ability learned from a tile | Rising "bwoop" and two bright notes. Only for a new ability: holding on a tile re-learns the same one silently |
 | Zombie attacks (a player or a wall) | Growl and hit; 3 variants take turns, and at most one plays every 0.3 s however many zombies attack |

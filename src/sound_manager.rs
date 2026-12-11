@@ -186,8 +186,8 @@ impl Sfx{
 		match self{
 			Sfx::Door => 0.9,
 			Sfx::ZombieAttack => 0.4,
-			//a sustained tone, so already the loudest effect even at a lower volume
-			Sfx::ButtonAlarm => 0.35,
+			//has to be heard over everything else going on
+			Sfx::ButtonAlarm => 0.55,
 			_ => 0.5,
 		}
 	}
